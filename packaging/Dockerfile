@@ -33,7 +33,7 @@ COPY --from=frontend /src/src/recipes/api/static/build/ src/recipes/api/static/b
 RUN uv sync --frozen --no-dev --group build \
  && uv run --no-sync pyinstaller --noconfirm --clean \
       --distpath /out --workpath /tmp/pyinstaller packaging/recipes.spec \
- && /out/recipes --help >/dev/null \
+ && /out/recipes/recipes --help >/dev/null \
  && /out/recipes-server/recipes-server --help >/dev/null
 
 # --- 3. Just the executables -------------------------------------------------------------

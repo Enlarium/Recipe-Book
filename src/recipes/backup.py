@@ -3,6 +3,20 @@
     recipes backup create [recipes-backup.zip]
     recipes backup info recipes-backup.zip [--verify]
     recipes backup restore recipes-backup.zip [--replace]
+    recipes backup rotate
+
+``rotate`` is the scheduled form (packaging/recipes-backup.timer runs it every 12
+hours). It writes ``recipes-backup-<UTC time>.zip`` into ``backup.dir``, then deletes
+all but the newest ``backup.keep`` such files there. Other files in that folder are
+never touched.
+
+Stored files never change: their names are their SHA-256 checksums. So ``rotate``
+keeps one copy of each in ``backup.dir/files/``, shared by all its backups, and
+each run copies only the files that aren't there yet. Its zips hold the rows and
+the list of files they need (``"file_store": "files"`` in the manifest, format 2),
+and are restored from the folder they sit in, ``files/`` included. A file no
+remaining backup needs is deleted along with the last backup that needed it.
+``create`` still writes everything into one zip (format 1), to move data elsewhere.
 
 The archive is a plain zip file:
 
@@ -22,36 +36,53 @@ from __future__ import annotations
 import argparse
 import base64
 import enum
+import fcntl
 import hashlib
+import re
 import json
 import os
 import shutil
 import sys
 import uuid
 import zipfile
+from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
-
-from alembic import command
-from alembic.migration import MigrationContext
-from alembic.script import ScriptDirectory
-from sqlalchemy import Connection, Engine, MetaData, Table, bindparam, select, text
-from sqlalchemy.sql.ddl import sort_tables_and_constraints
+from typing import TYPE_CHECKING
 
 from recipes.storage import files
-from recipes.storage.db import make_engine
-from recipes.storage.migrate import alembic_config
-from recipes.storage.models import RecipeAsset
+
+# SQLAlchemy and Alembic load inside the functions that use them: `recipes backup
+# --help` then needs neither, and `create`/`rotate` never load Alembic.
+if TYPE_CHECKING:
+    from sqlalchemy import Connection, Engine, Table
 
 FORMAT = "recipes-backup"
-FORMAT_VERSION = 1
+#: 1: files inside the zip. 2: files in a shared folder next to it (``file_store``).
+FORMAT_VERSION = 2
+#: The shared folder of ``rotate``'s backups, relative to the folder they're in.
+FILE_STORE = "files"
 SKIP_TABLES = {"alembic_version"}
 BATCH = 1000
 
 
+#: Files that are already compressed: deflating them again costs CPU (about 20x
+#: as much as storing them) and saves nothing.
+STORED_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".avif",
+                   ".zip", ".gz", ".bz2", ".xz", ".7z", ".mp4", ".mov", ".mp3", ".m4a"}
+#: The names ``create`` and ``rotate`` give backups; only these are ever deleted.
+NAME = re.compile(r"recipes-backup-\d{8}-\d{6}\.zip")
+#: How ``files.put`` names a stored file: its SHA-256, then its extension.
+_SHA_NAME = re.compile(r"[0-9a-f]{64}(\.[^/]*)?")
+
+
 class BackupError(Exception):
     pass
+
+
+def default_name(now: datetime | None = None) -> str:
+    return f"recipes-backup-{(now or datetime.now(timezone.utc)):%Y%m%d-%H%M%S}.zip"
 
 
 # --- values ---------------------------------------------------------------------------
@@ -100,6 +131,8 @@ def _sha256(stream) -> tuple[str, int]:
 
 
 def _reflect(conn: Connection) -> list[Table]:
+    from sqlalchemy import MetaData
+
     md = MetaData()
     md.reflect(conn)
     return sorted((t for t in md.tables.values() if t.name not in SKIP_TABLES), key=lambda t: t.name)
@@ -114,18 +147,32 @@ def create_backup(
     *,
     asset_root: Path | None = None,
     allow_missing_files: bool = False,
+    file_store: Path | None = None,
 ) -> dict:
-    """Write a backup of the database and its files to ``out``; return the manifest."""
+    """Write a backup of the database and its files to ``out``; return the manifest.
+
+    With ``file_store`` (a folder next to ``out``), files go there instead of into
+    the zip, and only those not there yet are copied; ``manifest["files_copied"]``
+    says how many were.
+    """
+    from sqlalchemy import select, text
+
     out = Path(out)
     asset_root = Path(asset_root or files.asset_dir())
     part = out.with_name(out.name + ".part")
-    manifest: dict = {"format": FORMAT, "format_version": FORMAT_VERSION}
+    manifest: dict = {"format": FORMAT, "format_version": 2 if file_store else 1}
+    if file_store is not None:
+        file_store = Path(file_store)
+        if file_store.resolve().parent != out.resolve().parent:
+            raise BackupError("file_store must be a folder next to the backup")
+        manifest["file_store"] = file_store.name
+    copied = 0
     try:
         with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
             # One snapshot for every table, so the rows are consistent with each other.
             with engine.connect().execution_options(isolation_level="REPEATABLE READ") as conn, conn.begin():
                 conn.execute(text("SET TRANSACTION READ ONLY"))
-                revision = MigrationContext.configure(conn).get_current_revision()
+                revision = _schema_revision(conn)
                 if revision is None:
                     raise BackupError("The database has no schema (run `recipes migrate`)")
                 manifest |= {
@@ -142,7 +189,7 @@ def create_backup(
                             f.write(json.dumps(dict(row), default=_encode, ensure_ascii=False).encode() + b"\n")
                             n += 1
                     manifest["tables"][table.name] = {"columns": cols, "rows": n}
-                keys = sorted(set(conn.scalars(select(RecipeAsset.object_key))))
+                keys = sorted(set(conn.scalars(text("SELECT object_key FROM recipe_asset"))))
 
             # Files are content-addressed and written before their rows, so every key
             # in the snapshot already exists unless someone removed it.
@@ -152,8 +199,16 @@ def create_backup(
                 if not src.is_file():
                     missing.append(key)
                     continue
+                if file_store is not None:
+                    info, was_copied = _store_file(src, file_store, key)
+                    copied += was_copied
+                    manifest["files"][key] = info
+                    continue
                 h, size = hashlib.sha256(), 0
-                with open(src, "rb") as fin, zf.open(f"files/{key}", "w", force_zip64=True) as fout:
+                info = zipfile.ZipInfo(f"files/{key}", date_time=datetime.now().timetuple()[:6])
+                stored = PurePosixPath(key).suffix.lower() in STORED_SUFFIXES
+                info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
+                with open(src, "rb") as fin, zf.open(info, "w", force_zip64=True) as fout:
                     for chunk in iter(lambda: fin.read(1 << 20), b""):
                         h.update(chunk)
                         fout.write(chunk)
@@ -171,7 +226,74 @@ def create_backup(
     except BaseException:
         part.unlink(missing_ok=True)
         raise
+    if file_store is not None:
+        manifest["files_copied"] = copied
     return manifest
+
+
+def _schema_revision(conn: Connection) -> str | None:
+    """What Alembic's ``get_current_revision`` returns, without loading Alembic."""
+    from sqlalchemy import text
+
+    if conn.scalar(text("SELECT to_regclass('alembic_version')")) is None:
+        return None
+    return conn.scalar(text("SELECT version_num FROM alembic_version"))
+
+
+def _store_file(src: Path, store: Path, key: str) -> tuple[dict, bool]:
+    """Copy ``src`` to ``store/key`` unless it is there already; its manifest entry.
+
+    A file named by its checksum that is already in the store with the right size
+    is not read again: that is what makes a run cheap. Anything else is copied,
+    hashed on the way, and renamed into place only when complete.
+    """
+    target = store / _safe_key(key)
+    name = PurePosixPath(key).name
+    size = src.stat().st_size
+    if _SHA_NAME.fullmatch(name) and target.is_file() and target.stat().st_size == size:
+        return {"sha256": name[:64], "size": size}, False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    h, size = hashlib.sha256(), 0
+    try:
+        with open(src, "rb") as fin, open(part, "wb") as fout:
+            for chunk in iter(lambda: fin.read(1 << 20), b""):
+                h.update(chunk)
+                fout.write(chunk)
+                size += len(chunk)
+            fout.flush()
+            os.fsync(fout.fileno())
+        part.chmod(0o444)  # shared by many backups: never edited in place
+        os.replace(part, target)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    return {"sha256": h.hexdigest(), "size": size}, True
+
+
+def _file_store(manifest: dict, archive: Path) -> Path | None:
+    """The shared folder a format-2 backup's files are in, or None if they're in the zip."""
+    name = manifest.get("file_store")
+    if name is None:
+        return None
+    if "/" in name or "\\" in name or name in ("", ".", ".."):
+        raise BackupError(f"Unsafe file_store: {name!r}")
+    store = Path(archive).parent / name
+    if not store.is_dir():
+        raise BackupError(
+            f"This backup keeps its files in {store}, which is missing: "
+            f"copy that folder along with {Path(archive).name}"
+        )
+    return store
+
+
+def _open_file(zf: zipfile.ZipFile, store: Path | None, key: str):
+    if store is None:
+        return zf.open(f"files/{key}")
+    try:
+        return open(store / _safe_key(key), "rb")
+    except FileNotFoundError:
+        raise BackupError(f"{store / key} is missing from the backup's file store") from None
 
 
 # --- read -----------------------------------------------------------------------------
@@ -200,8 +322,9 @@ def verify_backup(path: Path) -> dict:
                 n = sum(1 for _ in f)
             if n != info["rows"]:
                 raise BackupError(f"data/{name}.jsonl has {n} rows, the manifest says {info['rows']}")
+        store = _file_store(manifest, path)
         for key, info in manifest["files"].items():
-            with zf.open(f"files/{key}") as f:
+            with _open_file(zf, store, key) as f:
                 if _sha256(f) != (info["sha256"], info["size"]):
                     raise BackupError(f"files/{key} is damaged (checksum mismatch)")
     return manifest
@@ -211,6 +334,10 @@ def verify_backup(path: Path) -> dict:
 
 
 def _migrate_to(conn: Connection, cfg, target: str) -> None:
+    from alembic import command
+    from alembic.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
     script = ScriptDirectory.from_config(cfg)
     try:
         script.get_revision(target)
@@ -228,16 +355,23 @@ def _migrate_to(conn: Connection, cfg, target: str) -> None:
 
 
 def _truncate(conn: Connection) -> None:
+    from sqlalchemy import text
+
     tables = _reflect(conn)
     if tables:
         conn.execute(text("TRUNCATE " + ", ".join(f'"{t.name}"' for t in tables)))
 
 
 def _row_count(conn: Connection) -> int:
+    from sqlalchemy import select, text
+
     return sum(conn.scalar(select(text("count(*)")).select_from(t)) for t in _reflect(conn))
 
 
 def _load_rows(conn: Connection, zf: zipfile.ZipFile, manifest: dict) -> None:
+    from sqlalchemy import bindparam, select, text
+    from sqlalchemy.sql.ddl import sort_tables_and_constraints
+
     tables = {t.name: t for t in _reflect(conn)}
     expected = {name: info["columns"] for name, info in manifest["tables"].items()}
     actual = {name: [c.name for c in t.columns] for name, t in tables.items()}
@@ -314,7 +448,7 @@ def _load_rows(conn: Connection, zf: zipfile.ZipFile, manifest: dict) -> None:
             raise BackupError(f"Restored {n} rows into {name}, expected {info['rows']}")
 
 
-def _restore_files(zf: zipfile.ZipFile, manifest: dict, asset_root: Path) -> int:
+def _restore_files(zf: zipfile.ZipFile, manifest: dict, asset_root: Path, store: Path | None) -> int:
     written = 0
     for key, info in manifest["files"].items():
         target = asset_root / _safe_key(key)
@@ -324,7 +458,7 @@ def _restore_files(zf: zipfile.ZipFile, manifest: dict, asset_root: Path) -> int
                     continue
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_name(target.name + ".part")
-        with zf.open(f"files/{key}") as src, open(part, "wb") as dst:
+        with _open_file(zf, store, key) as src, open(part, "wb") as dst:
             shutil.copyfileobj(src, dst, 1 << 20)
         with open(part, "rb") as f:
             if _sha256(f) != (info["sha256"], info["size"]):
@@ -349,9 +483,15 @@ def restore_backup(
     from the backup are added (or overwritten if their content differs).
     Returns a summary.
     """
+    from alembic import command
+    from alembic.migration import MigrationContext
+
+    from recipes.storage.migrate import alembic_config
+
     asset_root = Path(asset_root or files.asset_dir())
     with zipfile.ZipFile(path) as zf:
         manifest = read_manifest(zf)
+        store = _file_store(manifest, path)  # fail before touching the database
         with engine.connect() as conn, conn.begin():
             cfg = alembic_config(conn)
             if MigrationContext.configure(conn).get_current_revision() is not None or _reflect(conn):
@@ -368,7 +508,7 @@ def restore_backup(
             command.upgrade(cfg, "head")
             head = MigrationContext.configure(conn).get_current_revision()
             # Files go first: if the commit then fails, the extra files are harmless.
-            written = _restore_files(zf, manifest, asset_root)
+            written = _restore_files(zf, manifest, asset_root, store)
     return {
         "schema_revision": manifest["schema_revision"],
         "upgraded_to": head,
@@ -394,6 +534,75 @@ def _summary(manifest: dict) -> str:
     return "\n".join(lines)
 
 
+# --- rotate ---------------------------------------------------------------------------
+
+
+@dataclass
+class Rotation:
+    path: Path
+    manifest: dict
+    removed: list[Path]
+    #: Files copied into the store by this run, and deleted from it because no
+    #: remaining backup needs them.
+    copied: int
+    swept: int
+
+
+def rotate(engine: Engine, directory: Path, keep: int, *, now: datetime | None = None) -> Rotation:
+    """Write a new backup into ``directory``, then delete all but the newest ``keep``.
+
+    Files go to the shared ``directory/files/`` store (see the module docstring).
+    Old backups are removed only after the new one is complete, so a failed run
+    deletes nothing. A lock file stops two runs (the timer and a manual one) from
+    overlapping.
+    """
+    if keep < 1:
+        raise BackupError("backup.keep must be at least 1")
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / ".rotate.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BackupError(f"another backup is already running in {directory}") from None
+        store = directory / FILE_STORE
+        # Leftovers of a run that was killed outright (power loss, OOM kill).
+        for part in [*directory.glob("recipes-backup-*.zip.part"), *store.rglob("*.part")]:
+            part.unlink(missing_ok=True)
+        out = directory / default_name(now)
+        manifest = create_backup(engine, out, file_store=store)
+        # The timestamp in the name orders them; mtimes change when files are copied.
+        backups = sorted(p for p in directory.iterdir() if NAME.fullmatch(p.name) and p.is_file())
+        removed = backups[:-keep]
+        for old in removed:
+            old.unlink(missing_ok=True)
+        swept = _sweep(store, backups[-keep:])
+    return Rotation(out, manifest, removed, manifest["files_copied"], swept)
+
+
+def _sweep(store: Path, backups: list[Path]) -> int:
+    """Delete the files in ``store`` that none of ``backups`` lists; how many.
+
+    If any backup can't be read, nothing is deleted: a file it needs might go.
+    """
+    needed: set[str] = set()
+    for archive in backups:
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                manifest = read_manifest(zf)
+        except (BackupError, zipfile.BadZipFile, OSError) as exc:
+            print(f"warning: {archive.name} can't be read ({exc}); not deleting from {store}", file=sys.stderr)
+            return 0
+        if manifest.get("file_store") == store.name:
+            needed.update(manifest["files"])
+    swept = 0
+    for path in store.rglob("*"):
+        if path.is_file() and path.relative_to(store).as_posix() not in needed:
+            path.unlink()
+            swept += 1
+    return swept
+
+
 def add_arguments(ap: argparse.ArgumentParser) -> None:
     """Add the backup subcommands to ``ap`` (``recipes backup``)."""
     sub = ap.add_subparsers(dest="backup_command", required=True, metavar="COMMAND")
@@ -407,14 +616,27 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     p = sub.add_parser("restore", help="load an archive into database.url and storage.asset_dir")
     p.add_argument("path")
     p.add_argument("--replace", action="store_true", help="replace everything already in the database")
+    sub.add_parser("rotate", help="write a backup into backup.dir and keep only the newest backup.keep")
 
 
 def run(args: argparse.Namespace) -> int:
+    from recipes.storage.db import make_engine
+
     try:
         if args.backup_command == "create":
-            path = Path(args.path or f"recipes-backup-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.zip")
+            path = Path(args.path or default_name())
             manifest = create_backup(make_engine(), path, allow_missing_files=args.allow_missing_files)
             print(f"wrote {path} ({path.stat().st_size / 1e6:.1f} MB)\n{_summary(manifest)}")
+        elif args.backup_command == "rotate":
+            from recipes import config
+
+            settings = config.get().backup
+            r = rotate(make_engine(), settings.dir, settings.keep)
+            print(f"wrote {r.path} ({r.path.stat().st_size / 1e6:.1f} MB), "
+                  f"copied {r.copied} new file(s) to {r.path.parent / FILE_STORE}\n{_summary(r.manifest)}")
+            if r.removed:
+                print(f"removed {len(r.removed)} older backup(s): {', '.join(p.name for p in r.removed)}"
+                      f" and {r.swept} file(s) no backup needs any more")
         elif args.backup_command == "info":
             if args.verify:
                 manifest = verify_backup(Path(args.path))

@@ -4,7 +4,8 @@
 #     packaging/build.sh            # the machine's own architecture
 #     packaging/build.sh amd64      # or arm64, or all
 #
-# Output: dist/<arch>/recipes and dist/<arch>/recipes-server.
+# Output: two folders, dist/<arch>/recipes/ and dist/<arch>/recipes-server/, each
+# holding its executable and its libraries. The previous build there is replaced.
 # A foreign architecture builds under QEMU emulation (slow: allow 15+ minutes).
 set -euo pipefail
 
@@ -28,6 +29,9 @@ for arch in "${arches[@]}"; do
     exit 1
   fi
   echo "==> linux/$arch"
+  # Replace the previous build: older builds made dist/<arch>/recipes a single file,
+  # which a folder of the same name can't be written over.
+  rm -rf "$root/dist/$arch/recipes" "$root/dist/$arch/recipes-server"
   docker buildx build --platform "linux/$arch" -f "$root/packaging/Dockerfile" \
     --output "type=local,dest=$root/dist/$arch" "$root"
   ls -l "$root/dist/$arch"

@@ -1,4 +1,4 @@
-// Cloudflare Worker for the Recipe Book. Setup: ../docs/cloudflare.md.
+// Cloudflare Worker for the Recipe Book. Setup: ../docs/deployment/cloudflare.md.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "recipes",

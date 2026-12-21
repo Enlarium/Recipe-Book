@@ -17,11 +17,9 @@ Without a password hash and a secret, protected routes answer 503.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import json
-import secrets
 import sys
 import threading
 import time
@@ -31,6 +29,10 @@ from dataclasses import dataclass
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel
 
+# Hashing and the `recipes auth` commands need no web framework: they live in
+# recipes.passwords, so the admin tool can use them without loading FastAPI.
+from recipes.passwords import _b64, _unb64, hash_password, new_secret, prompt_password_hash, verify_password  # noqa: F401
+
 COOKIE_NAME = "recipes_session"
 SESSION_SECONDS = 90 * 24 * 3600
 
@@ -39,41 +41,7 @@ MAX_FAILURES = 5
 FAILURE_WINDOW_SECONDS = 15 * 60
 FAILURE_DELAY_SECONDS = 0.5
 
-_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
 _MIN_SECRET_BYTES = 32
-
-
-# --- Password hashing --------------------------------------------------------
-
-
-def _b64(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-
-def _unb64(data: str) -> bytes:
-    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
-
-
-def hash_password(password: str, *, n: int = _SCRYPT_N, r: int = _SCRYPT_R, p: int = _SCRYPT_P) -> str:
-    """``scrypt$n$r$p$salt$hash`` with a random salt."""
-    salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32)
-    return f"scrypt${n}${r}${p}${_b64(salt)}${_b64(digest)}"
-
-
-def verify_password(password: str, encoded: str) -> bool:
-    try:
-        scheme, n, r, p, salt, digest = encoded.split("$")
-        if scheme != "scrypt":
-            return False
-        expected = _unb64(digest)
-        actual = hashlib.scrypt(
-            password.encode(), salt=_unb64(salt), n=int(n), r=int(r), p=int(p),
-            dklen=len(expected), maxmem=256 * 1024 * 1024,
-        )
-    except (ValueError, TypeError):
-        return False
-    return hmac.compare_digest(actual, expected)
 
 
 # --- Configuration -----------------------------------------------------------
@@ -231,44 +199,6 @@ def logout(response: Response) -> None:
 def session_status(request: Request) -> None:
     """204 when logged in, 401 when not (503 when auth isn't configured)."""
     require_auth(request)
-
-
-# --- CLI ---------------------------------------------------------------------
-
-
-def new_secret() -> str:
-    return secrets.token_urlsafe(48)
-
-
-def prompt_password_hash() -> str | None:
-    """Ask for the shared password twice; its hash, or None (with a message) on a mistake."""
-    import getpass
-
-    password = getpass.getpass("Password: ")
-    if not password:
-        print("The password cannot be empty.", file=sys.stderr)
-        return None
-    if getpass.getpass("Repeat: ") != password:
-        print("The passwords don't match.", file=sys.stderr)
-        return None
-    return hash_password(password)
-
-
-def add_arguments(sub) -> None:
-    """``recipes auth`` subcommands (``sub`` is an argparse subparsers object)."""
-    sub.add_parser("hash-password", help="prompt for the shared password and print auth.password_hash")
-    sub.add_parser("new-secret", help="print a random auth.session_secret")
-
-
-def run(args) -> int:
-    if args.auth_command == "new-secret":
-        print(new_secret())
-        return 0
-    encoded = prompt_password_hash()
-    if encoded is None:
-        return 1
-    print(encoded)
-    return 0
 
 
 if __name__ == "__main__":

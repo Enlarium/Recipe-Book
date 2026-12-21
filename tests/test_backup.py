@@ -183,3 +183,150 @@ def test_unsafe_object_keys_are_rejected(tmp_path):
         }))
     with zipfile.ZipFile(archive) as zf, pytest.raises(backup.BackupError, match="Unsafe"):
         backup.read_manifest(zf)
+
+
+def test_photos_are_stored_not_deflated(make_db, assets, tmp_path):
+    src = make_db("backup_src", "head")
+    _populate(src, assets, tmp_path)
+    archive = tmp_path / "backup.zip"
+    backup.create_backup(src, archive)
+    with zipfile.ZipFile(archive) as zf:
+        kinds = {i.filename.rsplit(".", 1)[-1]: i.compress_type for i in zf.infolist() if i.filename.startswith("files/")}
+    assert kinds == {"jpg": zipfile.ZIP_STORED, "xlsx": zipfile.ZIP_DEFLATED}
+    backup.verify_backup(archive)
+
+
+def test_rotate_keeps_the_newest(make_db, assets, tmp_path):
+    src = make_db("backup_src", "head")
+    _populate(src, assets, tmp_path)
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("mine")  # not a backup: never removed
+    (folder / "recipes-backup-old.zip").write_text("odd name: never removed")
+    (folder / "recipes-backup-20200101-000000.zip.part").write_text("from a killed run")
+
+    times = [datetime(2026, 1, d, 12, tzinfo=timezone.utc) for d in range(1, 6)]
+    for i, t in enumerate(times):
+        r = backup.rotate(src, folder, keep=3, now=t)
+        assert r.path.name == backup.default_name(t)
+        assert len(r.removed) == (1 if i >= 3 else 0)  # one surplus each run once full
+    left = sorted(p.name for p in folder.iterdir() if not p.name.startswith("."))
+    assert left == sorted([backup.default_name(t) for t in times[2:]] + ["files", "notes.txt", "recipes-backup-old.zip"])
+    backup.verify_backup(folder / backup.default_name(times[-1]))
+
+
+def test_failed_rotate_removes_nothing(make_db, assets, tmp_path):
+    src = make_db("backup_src", "head")
+    _populate(src, assets, tmp_path)
+    folder = tmp_path / "backups"
+    first = backup.rotate(src, folder, keep=1, now=datetime(2026, 1, 1, tzinfo=timezone.utc)).path
+    next((assets / "originals").iterdir()).unlink()  # the next backup fails
+    with pytest.raises(backup.BackupError, match="missing"):
+        backup.rotate(src, folder, keep=1, now=datetime(2026, 1, 2, tzinfo=timezone.utc))
+    assert [p.name for p in folder.glob("recipes-backup-*")] == [first.name]
+
+
+def test_rotate_refuses_to_overlap(make_db, assets, tmp_path):
+    import fcntl
+
+    src = make_db("backup_src", "head")
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    with open(folder / ".rotate.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(backup.BackupError, match="already running"):
+            backup.rotate(src, folder, keep=5)
+    assert not list(folder.glob("*.zip"))
+
+
+def test_rotate_copies_each_file_once(make_db, assets, tmp_path):
+    src = make_db("backup_src", "head")
+    recipe_id = _populate(src, assets, tmp_path)
+    folder = tmp_path / "backups"
+    first = backup.rotate(src, folder, keep=5, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    assert first.copied == 2
+    second = backup.rotate(src, folder, keep=5, now=datetime(2026, 1, 2, tzinfo=timezone.utc))
+    assert second.copied == 0  # nothing new
+    assert second.manifest["files"] == first.manifest["files"]  # checksums without re-reading
+    with zipfile.ZipFile(second.path) as zf:
+        assert not [n for n in zf.namelist() if n.startswith("files/")]
+        assert backup.read_manifest(zf)["format_version"] == 2
+    store = folder / backup.FILE_STORE
+    assert sorted(p.relative_to(store).as_posix() for p in store.rglob("*") if p.is_file()) == sorted(first.manifest["files"])
+    assert backup.verify_backup(second.path)["files"] == first.manifest["files"]
+
+    # A new file is the only one copied.
+    with Session(src) as s:
+        obj = _store(tmp_path, "new.png", b"new photo")
+        repo.register_asset(s, obj.key, original_filename="new.png", checksum=obj.sha256, file_size_bytes=obj.size)
+        s.commit()
+    assert backup.rotate(src, folder, keep=5, now=datetime(2026, 1, 3, tzinfo=timezone.utc)).copied == 1
+
+    # Restores from the folder, the shared files included.
+    dst = make_db("backup_dst")
+    restored = tmp_path / "restored-assets"
+    result = backup.restore_backup(dst, second.path, asset_root=restored)
+    assert result["files_written"] == 2
+    assert _dump(dst)["recipe"] == _dump(src)["recipe"]
+    for key in second.manifest["files"]:
+        assert (restored / key).read_bytes() == (assets / key).read_bytes()
+
+
+def test_rotate_deletes_files_no_backup_needs(make_db, assets, tmp_path):
+    src = make_db("backup_src", "head")
+    _populate(src, assets, tmp_path)
+    folder = tmp_path / "backups"
+    store = folder / backup.FILE_STORE
+    with Session(src) as s:
+        obj = _store(tmp_path, "gone.png", b"soon deleted")
+        asset = repo.register_asset(s, obj.key, original_filename="gone.png")
+        s.commit()
+        asset_id, key = asset.id, obj.key
+    backup.rotate(src, folder, keep=2, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    with src.begin() as conn:
+        conn.execute(text("DELETE FROM recipe_asset WHERE id = :id"), {"id": asset_id})
+    r = backup.rotate(src, folder, keep=2, now=datetime(2026, 1, 2, tzinfo=timezone.utc))
+    assert r.swept == 0 and (store / key).exists()  # the first backup still needs it
+    r = backup.rotate(src, folder, keep=2, now=datetime(2026, 1, 3, tzinfo=timezone.utc))
+    assert len(r.removed) == 1 and r.swept == 1
+    assert not (store / key).exists()
+    for archive in folder.glob("recipes-backup-*.zip"):
+        backup.verify_backup(archive)
+
+
+def test_unreadable_backup_stops_the_sweep(make_db, assets, tmp_path):
+    src = make_db("backup_src", "head")
+    _populate(src, assets, tmp_path)
+    folder = tmp_path / "backups"
+    first = backup.rotate(src, folder, keep=5, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    stray = folder / backup.FILE_STORE / "originals" / ("0" * 64 + ".jpg")
+    stray.write_bytes(b"not listed anywhere")
+    first.path.write_bytes(b"damaged")
+    r = backup.rotate(src, folder, keep=5, now=datetime(2026, 1, 2, tzinfo=timezone.utc))
+    assert r.swept == 0 and stray.exists()
+
+
+def test_restore_without_the_file_store_fails_cleanly(make_db, assets, tmp_path):
+    import shutil
+
+    src = make_db("backup_src", "head")
+    _populate(src, assets, tmp_path)
+    folder = tmp_path / "backups"
+    r = backup.rotate(src, folder, keep=5)
+    lone = tmp_path / "elsewhere"
+    lone.mkdir()
+    shutil.copy(r.path, lone)
+    dst = make_db("backup_dst")
+    with pytest.raises(backup.BackupError, match="copy that folder"):
+        backup.restore_backup(dst, lone / r.path.name, asset_root=tmp_path / "x")
+    with dst.connect() as conn:  # nothing was touched
+        assert conn.scalar(text("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")) == 0
+
+
+def test_create_still_writes_one_self_contained_zip(make_db, assets, tmp_path):
+    src = make_db("backup_src", "head")
+    _populate(src, assets, tmp_path)
+    manifest = backup.create_backup(src, tmp_path / "b.zip")
+    assert manifest["format_version"] == 1 and "file_store" not in manifest
+    with zipfile.ZipFile(tmp_path / "b.zip") as zf:
+        assert len([n for n in zf.namelist() if n.startswith("files/")]) == 2

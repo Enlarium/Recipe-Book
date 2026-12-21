@@ -1,13 +1,14 @@
-# PyInstaller spec: builds dist/recipes, a one-file executable, and
-# dist/recipes-server/, a folder holding the recipes-server executable and its
-# libraries (_internal/).
+# PyInstaller spec: builds two folders, dist/recipes/ and dist/recipes-server/, each
+# holding its executable and its libraries (_internal/).
 #
 #     uv run --group build pyinstaller --noconfirm packaging/recipes.spec
 #
-# The server is a folder rather than one file because a one-file executable
-# unpacks itself (tens of MB) into a temporary directory on every start: slow on
-# a small machine's CPU and disk, and RAM if /tmp is a tmpfs. It also leaves out
-# what only the importer uses (openpyxl, python-docx, Pillow, the Claude SDK).
+# Both are folders rather than one-file executables, because a one-file executable
+# unpacks itself (about 105 MB for `recipes`) into a temporary directory on every
+# start: slow on a small machine's CPU and disk, and RAM if /tmp is a tmpfs. That
+# matters for `recipes` too, since a timer runs `recipes backup rotate` twice a day.
+# The server also leaves out what only the importer uses (openpyxl, python-docx,
+# Pillow, the Claude SDK).
 #
 # Build the web interface first (cd frontend && npm run build): its output in
 # src/recipes/api/static/build/ is bundled. packaging/build.sh does both, in Docker,
@@ -59,27 +60,11 @@ def analysis(script, extra_excludes=()):
     )
 
 
-def onefile(a, name):
-    pyz = PYZ(a.pure)
-    return EXE(
-        pyz,
-        a.scripts,
-        a.binaries,
-        a.datas,
-        name=name,
-        console=True,
-        strip=False,
-        upx=False,
-        # Unpack under the user's runtime dir rather than a shared /tmp when possible.
-        runtime_tmpdir=None,
-    )
-
-
 def onedir(a, name):
     pyz = PYZ(a.pure)
     exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=name, console=True, strip=False, upx=False)
     return COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name=name)
 
 
-onefile(analysis("entry_recipes.py"), "recipes")
+onedir(analysis("entry_recipes.py"), "recipes")
 onedir(analysis("entry_server.py", server_excludes), "recipes-server")

@@ -1,8 +1,8 @@
 # Running on a small machine
 
-The target is an Oracle Cloud **VM.Standard.E2.1.Micro**: AMD64, a baseline of 1/8 of an OCPU (it can burst), 1 GB of RAM and a network-attached boot volume. PostgreSQL and `recipes-server` share about 512 MB of that RAM; the OS gets the rest. The same setup suits any machine of that size.
+The target is an Oracle Cloud **VM.Standard.E2.1.Micro** ([Platform](../platform.md)): PostgreSQL and `recipes-server` share about 512 MB of its 1 GB of RAM, and the OS gets the rest. The same setup suits any machine of that size.
 
-The machine needs no Python: copy the executables built by `packaging/build.sh amd64` (see [local-setup.md](local-setup.md#building-executables)).
+The machine needs no Python: copy the executables built by `packaging/build.sh amd64` ([Build instructions](../build-instructions.md#standalone-executables)), and install them as in [Server installation](server.md).
 
 ## What was measured
 
@@ -40,7 +40,9 @@ These are one run's numbers, not guarantees: more recipes, bigger search pages o
 
 **No interactive API docs.** `/docs` and `/openapi.json` are off unless `server.api_docs = true`. Building the schema costs memory and CPU the first time someone opens it.
 
-**A folder build.** `recipes-server` is a folder (`dist/amd64/recipes-server/`), not one file. A one-file executable unpacks tens of MB into a temporary directory on every start, which is slow on this CPU and disk, and costs RAM where `/tmp` is a tmpfs. The folder build also leaves out the importer's libraries (openpyxl, python-docx, Pillow, the Claude SDK).
+**Folder builds.** `recipes-server` and `recipes` are folders (`dist/amd64/recipes-server/`, `dist/amd64/recipes/`), not one-file executables. A one-file executable unpacks itself into a temporary directory on every start (about 105 MB for `recipes`), which is slow on this CPU and disk, and costs RAM where `/tmp` is a tmpfs. Measured on amd64, `recipes auth new-secret` took 0.85 s as one file and 0.24 s as a folder. The server's folder also leaves out the importer's libraries (openpyxl, python-docx, Pillow, the Claude SDK).
+
+**The admin tool loads only what a command uses.** `recipes` builds its whole argument parser for every command, so the modules that define arguments (`recipes.passwords`, `recipes.backup`, `recipes.importer.arguments`) import nothing beyond the standard library at the top. `recipes.storage` loads its submodules on first use. So `recipes auth new-secret` loads no database or web library, and `recipes backup rotate` loads SQLAlchemy and psycopg but not Alembic, FastAPI or the importer. Measured in a checkout on a fast machine: `--help` and `auth new-secret` went from about 1.5 s to 0.1 s, and `backup rotate` from 2.0 s and 118 MB to 1.1 s and 69 MB. With the built amd64 executable, `auth new-secret` went from 2.2 s to 0.85 s, and to 0.24 s once `recipes` was a folder build as well. `tests/test_cli.py` fails if a heavy import comes back.
 
 ## Setting up the machine
 
@@ -71,9 +73,11 @@ These are one run's numbers, not guarantees: more recipes, bigger search pages o
 
    To try the settings locally first: `docker compose -f docker-compose.yml -f docker-compose.lowmem.yml up -d` (add `-p recipes-lowmem` for a fresh, empty database instead of yours).
 
-3. **The server under systemd.** Follow the header of [`packaging/recipes-server.service`](../packaging/recipes-server.service). The unit caps the server at `MemoryHigh=200M` / `MemoryMax=256M`, so a fault in it can't starve PostgreSQL.
+3. **The server under systemd.** Follow [Server installation](server.md#run-the-server-under-systemd). The unit caps the server at `MemoryHigh=200M` / `MemoryMax=256M`, so a fault in it can't starve PostgreSQL.
 
-4. **Load the data.** Either run `recipes backup restore` with a backup made on another machine, followed by `recipes thumbnails`, or run the importer on the small machine with `recipes import … --workers 1`. Importing (Claude calls, opening Office files, making thumbnails) takes far more memory and CPU than serving, so a bigger machine is the better place for a large batch.
+4. **Backups every 12 hours.** Set `backup.dir = "/var/lib/recipes/backups"` in `/etc/recipes/recipes.toml`, then enable `recipes-backup.timer` ([Server installation](server.md#scheduled-backups), [Backups](../guides/backups.md#rotating-backups)). A run takes a few seconds at the lowest CPU and disk priority and peaked at about 80 MB, capped at `MemoryMax=256M`. Disk: the backups share one copy of each stored file, so 50 backups of the sample data take about 145 MB of files plus 50 × 0.8 MB of rows, about 185 MB in all. That grows only as photos are added. These copies sit on the same disk as the database, so they guard against mistakes and bad migrations, not against losing the VM. Copy them off the machine as well. Sync the whole `backups/` folder (for example `rclone sync` to R2 or OCI Object Storage): only new zips and new files change, so each sync sends about a megabyte.
+
+5. **Load the data.** Either run `recipes backup restore` with a backup made on another machine, followed by `recipes thumbnails`, or run the importer on the small machine with `recipes import … --workers 1`. Importing (Claude calls, opening Office files, making thumbnails) takes far more memory and CPU than serving, so a bigger machine is the better place for a large batch.
 
 ## Settings worth knowing
 

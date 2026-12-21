@@ -1,4 +1,4 @@
-"""Each database constraint from the README rejects invalid data."""
+"""Each database constraint listed in docs/database.md rejects invalid data."""
 
 from contextlib import contextmanager
 

@@ -93,6 +93,13 @@ class ImporterSettings:
 
 
 @dataclass(frozen=True)
+class BackupSettings:
+    # Where `recipes backup rotate` writes, and how many of its backups it keeps there.
+    dir: Path = Path("backups")
+    keep: int = 50
+
+
+@dataclass(frozen=True)
 class AnthropicSettings:
     api_key: str = ""
 
@@ -105,6 +112,7 @@ class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
     auth: AuthSettings = field(default_factory=AuthSettings)
     importer: ImporterSettings = field(default_factory=ImporterSettings)
+    backup: BackupSettings = field(default_factory=BackupSettings)
     anthropic: AnthropicSettings = field(default_factory=AnthropicSettings)
 
 
@@ -119,6 +127,7 @@ MINIMUMS = {
     ("database", "max_overflow"): 0,
     ("server", "port"): 1,
     ("server", "threads"): 1,
+    ("backup", "keep"): 1,
 }
 SECRETS = {("server", "proxy_secret"), ("auth", "password_hash"), ("auth", "session_secret"), ("anthropic", "api_key")}
 

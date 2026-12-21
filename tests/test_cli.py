@@ -134,3 +134,47 @@ def test_tune_malloc():
 
     # glibc: a fixed mmap threshold, so freed large blocks go back to the system.
     assert server.tune_malloc() is (platform.libc_ver()[0] == "glibc")
+
+
+# --- what each command loads -----------------------------------------------------------
+# `recipes` builds its whole parser for every command, and the timer runs
+# `recipes backup rotate` twice a day on a 1/8-core machine. These run in a fresh
+# interpreter: this one has everything loaded already.
+
+HEAVY = ("sqlalchemy", "alembic", "psycopg", "fastapi", "starlette", "pydantic",
+         "openpyxl", "docx", "PIL", "anthropic")
+
+
+def _loaded_after(code: str, *argv: str) -> set[str]:
+    import subprocess
+    import sys
+
+    probe = f"""
+import sys
+{code}
+print(" ".join(sorted({{m.split(".")[0] for m in sys.modules}} & set({HEAVY!r}))))
+"""
+    out = subprocess.run([sys.executable, "-c", probe, *argv], capture_output=True, text=True, check=True).stdout
+    return set(out.split())
+
+
+def test_parser_and_auth_commands_load_nothing_heavy():
+    assert _loaded_after(
+        "from recipes import cli, passwords\n"
+        "cli.build_parser().parse_args(['backup', 'rotate'])\n"
+        "passwords.new_secret(); passwords.hash_password('x', n=2**4)"
+    ) == set()
+
+
+def test_backup_rotate_loads_only_the_database_libraries(tmp_path, make_db):
+    """Creating a backup needs SQLAlchemy and psycopg, not Alembic, FastAPI or the importer."""
+    url = make_db("cli_rotate", "head").url.render_as_string(hide_password=False)
+    loaded = _loaded_after(
+        "from recipes import backup\n"
+        "from sqlalchemy import create_engine\n"
+        "from pathlib import Path\n"
+        "backup.rotate(create_engine(sys.argv[1]), Path(sys.argv[2]), keep=2)",
+        url, str(tmp_path / "backups"),
+    )
+    assert loaded == {"sqlalchemy", "psycopg"}
+    assert len(list((tmp_path / "backups").glob("recipes-backup-*.zip"))) == 1

@@ -68,7 +68,7 @@ npm run deploy                          # builds the interface into worker/publi
 
 `https://recipes.example.com/api/health` should now answer `{"status":"ok"}`.
 
-After a frontend or Worker change, run `npm run deploy` again. After a backend change, rebuild and restart recipes-server as usual (README, *Deploying*). The two halves deploy separately, so an API change should keep the old page working until the new one is deployed.
+After a frontend or Worker change, run `npm run deploy` again. After a backend change, rebuild and restart recipes-server as usual ([Server installation](server.md#upgrading)). The two halves deploy separately, so an API change should keep the old page working until the new one is deployed.
 
 ## Local test of the Worker
 

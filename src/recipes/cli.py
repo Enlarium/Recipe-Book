@@ -4,7 +4,7 @@
     recipes config check              show the settings in use and test the database
     recipes migrate [REVISION]        upgrade the database schema (default: head)
     recipes import ...                port recipe files (see `recipes import --help`)
-    recipes backup create|info|restore
+    recipes backup create|info|restore|rotate
     recipes thumbnails [--force]      make the small photo copies search results show
     recipes auth hash-password|new-secret
 
@@ -39,7 +39,7 @@ port = 8000
 migrate_on_start = true
 # Worker threads for requests: 1 (one at a time) suits a small machine.
 threads = 1
-# Behind the Cloudflare Worker: the same value as its PROXY_SECRET (docs/cloudflare.md).
+# Behind the Cloudflare Worker: the same value as its PROXY_SECRET (docs/deployment/cloudflare.md).
 proxy_secret = ''
 
 [auth]
@@ -55,6 +55,11 @@ workspace_dir = "import"
 rules = "import_rules.toml"
 model = "claude-opus-5-5"
 
+[backup]
+# `recipes backup rotate` writes here and keeps the newest `keep` backups.
+dir = "backups"
+keep = 50
+
 [anthropic]
 # Optional. Empty: use the credentials from `ant auth login`.
 api_key = ""
@@ -66,7 +71,7 @@ DEFAULT_DATABASE_URL = "postgresql+psycopg://recipes:recipes@localhost:5432/reci
 def write_new_config(path: Path, *, password_hash: str, database_url: str = DEFAULT_DATABASE_URL,
                      cookie_secure: bool = True) -> None:
     """Write a fresh config file readable only by its owner; refuses to overwrite."""
-    from recipes.api.auth import new_secret
+    from recipes.passwords import new_secret
 
     text = CONFIG_TEMPLATE.format(
         database_url=database_url,
@@ -85,7 +90,7 @@ def write_new_config(path: Path, *, password_hash: str, database_url: str = DEFA
 
 def cmd_config(args) -> int:
     if args.config_command == "init":
-        from recipes.api.auth import prompt_password_hash
+        from recipes.passwords import prompt_password_hash
 
         path = Path(args.path or args.config or config.DEFAULT_FILENAME).expanduser()
         if path.exists():
@@ -190,9 +195,9 @@ def cmd_thumbnails(args) -> int:
 
 
 def cmd_auth(args) -> int:
-    from recipes.api import auth
+    from recipes import passwords
 
-    return auth.run(args)
+    return passwords.run(args)
 
 
 def _settings(args) -> config.Settings:
@@ -203,9 +208,10 @@ def _settings(args) -> config.Settings:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from recipes import backup
-    from recipes.api import auth
-    from recipes.importer import cli as importer_cli
+    # Only modules that are cheap to import: every command builds the whole parser.
+    # (tests/test_cli.py checks that building it loads no heavy library.)
+    from recipes import backup, passwords
+    from recipes.importer import arguments as importer_args
 
     ap = argparse.ArgumentParser(prog="recipes", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -233,9 +239,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--downgrade", action="store_true", help="downgrade to REVISION instead")
 
     p = sub.add_parser("import", help="port recipe files into the database",
-                       description=importer_cli.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+                       description=importer_args.DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.set_defaults(func=cmd_import)
-    importer_cli.add_arguments(p)
+    importer_args.add_arguments(p)
 
     p = sub.add_parser("backup", help="back up or restore the database and stored files",
                        description=backup.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -250,7 +256,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("auth", help="make a password hash or session secret for the config file")
     p.set_defaults(func=cmd_auth)
-    auth.add_arguments(p.add_subparsers(dest="auth_command", required=True, metavar="COMMAND"))
+    passwords.add_arguments(p.add_subparsers(dest="auth_command", required=True, metavar="COMMAND"))
     return ap
 
 
