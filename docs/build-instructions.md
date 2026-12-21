@@ -7,7 +7,7 @@ How to build each subproject in the repository. To set up a working development 
 | Python package | `src/recipes/` | `recipes` and `recipes-server` in `.venv/` |
 | Web interface | `frontend/` | `src/recipes/api/static/build/`, or `worker/public/` |
 | Cloudflare Worker | `worker/` | Deployed to Cloudflare |
-| Standalone executables | `packaging/` | `dist/<arch>/recipes/`, `dist/<arch>/recipes-server/` |
+| Standalone executables | `packaging/` | `dist/amd64/recipes/`, `dist/amd64/recipes-server/` |
 
 ## Prerequisites
 
@@ -51,8 +51,7 @@ npm run build           # runs the frontend's build:worker
 `recipes` and `recipes-server` can be built as standalone Linux programs. The target host then needs no Python, uv, Node or checkout.
 
 ```bash
-packaging/build.sh            # this machine's architecture → dist/<arch>/
-packaging/build.sh arm64      # amd64, arm64, or all
+packaging/build.sh            # → dist/amd64/
 ```
 
 The build runs entirely in Docker (`packaging/Dockerfile`):
@@ -64,13 +63,13 @@ Each program is a folder holding the executable and its libraries (`_internal/`)
 
 | Output | Size | Contents |
 |:--|:--|:--|
-| `dist/<arch>/recipes/` | about 124 MB | The admin tool, importer included |
-| `dist/<arch>/recipes-server/` | about 78 MB | The server, without the importer's libraries |
+| `dist/amd64/recipes/` | about 124 MB | The admin tool, importer included |
+| `dist/amd64/recipes-server/` | about 78 MB | The server, without the importer's libraries |
 
-A new build replaces the previous one in `dist/<arch>/`.
+A new build replaces the previous one in `dist/amd64/`.
 
-**Compatibility.** The executables need glibc 2.35 or newer: Debian 12+, Ubuntu 22.04+ or Raspberry Pi OS bookworm+. Debian 11 is too old, and musl-based systems such as Alpine can't run them.
+**Compatibility.** The executables are for **Alpine Linux** on amd64: they are linked against musl, built on `python:3.14-alpine3.25`, so they need Alpine 3.25 or newer (the target runs edge). They don't run on glibc systems such as Debian or Ubuntu; there, run from a checkout with `uv`. Every dependency installs from a musllinux wheel, so the build compiles nothing.
 
-**Other architectures.** PyInstaller can't cross-compile, so a build for the other architecture runs under QEMU emulation, which is slow (allow 15 minutes or more). If Docker can't run foreign containers yet, the script prints the one-time setup command. Building on a machine of the target architecture is faster.
+**Only amd64.** That is the target's architecture, and PyInstaller can't cross-compile. On an arm64 build machine Docker runs the amd64 build under QEMU emulation, which is slow.
 
 Installing the result on a host: [Server installation](deployment/server.md).

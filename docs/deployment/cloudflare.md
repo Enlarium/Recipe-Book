@@ -15,19 +15,22 @@ The page and the API share one origin, so the session cookie works as it does lo
 
 ## 1. The tunnel (on the VM)
 
-You need a domain on Cloudflare. In the dashboard, go to **Zero Trust → Networks → Tunnels → Create a tunnel** (type *Cloudflared*). Name it `recipes` and run the install command it shows on the VM:
+You need a domain on Cloudflare. In the dashboard, go to **Zero Trust → Networks → Tunnels → Create a tunnel** (type *Cloudflared*). Name it `recipes`, and copy the token from the install command it shows (the long value after `service install`). Don't run that command on the VM: Alpine has no cloudflared package, and `cloudflared service install` writes a systemd or SysV service, not an OpenRC one. Instead, install Cloudflare's static `cloudflared-linux-amd64` release (a Go program, so it runs on musl) and the OpenRC script [`packaging/openrc/cloudflared`](../../packaging/openrc/cloudflared):
 
 ```bash
-sudo cloudflared service install <token>
+doas install -m 755 cloudflared-linux-amd64 /usr/local/bin/cloudflared
+doas addgroup -S cloudflared && doas adduser -S -D -H -s /sbin/nologin -G cloudflared cloudflared
+doas install -m 755 packaging/openrc/cloudflared /etc/init.d/
+doas install -m 600 /dev/null /etc/conf.d/cloudflared
+echo 'TUNNEL_TOKEN="<token>"' | doas tee /etc/conf.d/cloudflared
+doas rc-update add cloudflared default && doas rc-service cloudflared start
 ```
+
+The token reaches cloudflared through its environment, so it doesn't show in the process list. Update cloudflared by replacing the binary and restarting the service: self-updates are off.
 
 Then add a **public hostname**: `recipes-origin.example.com` → service `http://127.0.0.1:8000`.
 
-cloudflared uses about 30–50 MB. On the E2.1.Micro, that comes out of the half of RAM not reserved for PostgreSQL and the server. To cap it like the server:
-
-```bash
-sudo systemctl edit cloudflared    # add:  [Service]  MemoryHigh=80M  MemoryMax=120M
-```
+cloudflared uses about 30–50 MB. On the E2.1.Micro, that comes out of the half of RAM not reserved for PostgreSQL and the server. The script caps it like the server, at `memory.high 80M` / `memory.max 120M`.
 
 ## 2. The shared secret
 

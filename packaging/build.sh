@@ -1,38 +1,31 @@
 #!/usr/bin/env bash
-# Build the standalone executables in Docker.
+# Build the standalone executables in Docker, for Alpine Linux (musl) on amd64:
 #
-#     packaging/build.sh            # the machine's own architecture
-#     packaging/build.sh amd64      # or arm64, or all
+#     packaging/build.sh
 #
-# Output: two folders, dist/<arch>/recipes/ and dist/<arch>/recipes-server/, each
+# Output: two folders, dist/amd64/recipes/ and dist/amd64/recipes-server/, each
 # holding its executable and its libraries. The previous build there is replaced.
-# A foreign architecture builds under QEMU emulation (slow: allow 15+ minutes).
+# amd64 is the only target; on another architecture Docker would need QEMU emulation.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-native="$(uname -m)"
-case "$native" in
-  x86_64) native=amd64 ;;
-  aarch64|arm64) native=arm64 ;;
-esac
+arch=amd64
 
-case "${1:-$native}" in
-  amd64|arm64) arches=("${1:-$native}") ;;
-  all) arches=(amd64 arm64) ;;
-  *) echo "usage: $0 [amd64|arm64|all]" >&2; exit 2 ;;
-esac
+if [[ $# -gt 0 && "$1" != "$arch" ]]; then
+  echo "usage: $0 [amd64]   (amd64 is the only target)" >&2
+  exit 2
+fi
 
-for arch in "${arches[@]}"; do
-  if [[ "$arch" != "$native" ]] && ! docker run --rm --platform "linux/$arch" python:3.14-slim-bookworm true >/dev/null 2>&1; then
-    echo "Docker can't run linux/$arch containers here. Install QEMU emulation once with:" >&2
-    echo "  docker run --privileged --rm tonistiigi/binfmt --install $arch" >&2
-    exit 1
-  fi
-  echo "==> linux/$arch"
-  # Replace the previous build: older builds made dist/<arch>/recipes a single file,
-  # which a folder of the same name can't be written over.
-  rm -rf "$root/dist/$arch/recipes" "$root/dist/$arch/recipes-server"
-  docker buildx build --platform "linux/$arch" -f "$root/packaging/Dockerfile" \
-    --output "type=local,dest=$root/dist/$arch" "$root"
-  ls -l "$root/dist/$arch"
+echo "==> linux/$arch (musl)"
+# Replace the previous build: older builds made dist/amd64/recipes a single file,
+# which a folder of the same name can't be written over.
+rm -rf "$root/dist/$arch/recipes" "$root/dist/$arch/recipes-server"
+# Pass a proxy on to the build (apk, pip and npm downloads), if one is set. These are
+# Docker's predefined build arguments: they don't end up in the output.
+proxy_args=()
+for var in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+  [[ -n "${!var:-}" ]] && proxy_args+=(--build-arg "$var=${!var}")
 done
+docker buildx build --platform "linux/$arch" -f "$root/packaging/Dockerfile" \
+  "${proxy_args[@]}" --output "type=local,dest=$root/dist/$arch" "$root"
+ls -l "$root/dist/$arch"

@@ -1,0 +1,17 @@
+# Runs `recipes backup rotate` at 00:00 and 12:00: one backup into backup.dir (in
+# /etc/recipes/recipes.toml), then deletes all but the newest backup.keep. Lowest CPU
+# and disk priority, so it stays out of the web server's way; output goes to syslog.
+#
+# Install as the recipes user's crontab (busybox crond, started by default on Alpine):
+#
+#   doas cp packaging/openrc/recipes-backup.crontab /etc/crontabs/recipes
+#   doas chmod 600 /etc/crontabs/recipes
+#   doas rc-update add crond default && doas rc-service crond restart
+#
+# One backup now:  doas su -s /bin/sh recipes -c 'recipes --config /etc/recipes/recipes.toml backup rotate'
+# What each run wrote and removed:  grep recipes-backup /var/log/messages
+#
+# crond doesn't catch up on a run missed while the machine was off: the next one
+# happens at the next 00:00 or 12:00.
+# min	hour	day	month	weekday	command
+0	0,12	*	*	*	nice -n 19 ionice -c 3 /usr/local/bin/recipes --config /etc/recipes/recipes.toml backup rotate 2>&1 | logger -t recipes-backup

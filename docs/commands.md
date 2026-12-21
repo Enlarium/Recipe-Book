@@ -120,7 +120,7 @@ Run from `worker/` after `npm install` (and `npm install` in `frontend/`).
 
 | Command | What it does |
 |:--|:--|
-| `packaging/build.sh [amd64\|arm64\|all]` | Build the standalone executables in Docker into `dist/<arch>/` (default: this machine's architecture) |
+| `packaging/build.sh` | Build the standalone executables (Alpine, musl, amd64) in Docker into `dist/amd64/` |
 | `uv run python scripts/seed_sample.py` | Add a few sample recipes, ingredients and tags. Skips anything that already exists by name |
 | `uv run pytest` | The Python tests ([Testing](development/testing.md)) |
 

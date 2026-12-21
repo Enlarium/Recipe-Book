@@ -1,10 +1,12 @@
 # syntax=docker/dockerfile:1
 # Builds the standalone executables for one Linux architecture:
 #
-#     docker buildx build --platform linux/arm64 -f packaging/Dockerfile --output dist/arm64 .
+#     docker buildx build --platform linux/amd64 -f packaging/Dockerfile --output dist/amd64 .
 #
-# packaging/build.sh wraps this. The executables need glibc 2.35 or newer: checked on
-# Debian 12, Ubuntu 22.04 and 24.04 (Debian 11 is too old). Raspberry Pi OS bookworm+.
+# packaging/build.sh wraps this. The executables are linked against musl, for Alpine
+# Linux (the target runs Alpine edge); they don't run on glibc distributions such as
+# Debian or Ubuntu. Every dependency installs from a musllinux wheel, and PyInstaller
+# ships a musl bootloader, so nothing is compiled here.
 
 # --- 1. Web interface: plain JavaScript/CSS, the same for every architecture ---------------
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS frontend
@@ -15,10 +17,11 @@ COPY frontend/ ./
 RUN mkdir -p ../src/recipes/api/static && npm run build
 
 # --- 2. Python executables, on the target architecture -----------------------------------
-FROM python:3.14-slim-bookworm AS build
-RUN apt-get update \
- && apt-get install -y --no-install-recommends binutils \
- && rm -rf /var/lib/apt/lists/*
+# Alpine edge has no official Python image: build on the newest Alpine release, whose
+# musl the binaries then need at least (edge is always newer).
+FROM python:3.14-alpine3.25 AS build
+# PyInstaller uses objdump (binutils) and ldd (musl-utils) to find shared libraries.
+RUN apk add --no-cache binutils musl-utils
 ARG UV_VERSION=0.13.13
 RUN pip install --no-cache-dir "uv==${UV_VERSION}"
 # Use the image's Python; never download one.

@@ -45,7 +45,7 @@ Thumbnails aren't in the backup: run `recipes thumbnails` after a restore.
 
 ## Scheduling on a server
 
-[`packaging/recipes-backup.timer`](../../packaging/recipes-backup.timer) runs [`recipes-backup.service`](../../packaging/recipes-backup.service), which runs `recipes backup rotate`, at 00:00 and 12:00. A run missed while the machine was off happens soon after it starts again. The service runs at the lowest CPU and disk priority, capped at `MemoryMax=256M`. Setup is in the service file's header and in [Small machines](../deployment/small-machines.md#setting-up-the-machine).
+[`packaging/openrc/recipes-backup.crontab`](../../packaging/openrc/recipes-backup.crontab), the `recipes` user's crontab for busybox `crond`, runs `recipes backup rotate` at 00:00 and 12:00, at the lowest CPU and disk priority (`nice -n 19 ionice -c 3`), and logs to syslog as `recipes-backup`. A run missed while the machine was off is skipped, not made up later. Setup is in the file's header and in [Server installation](../deployment/server.md#scheduled-backups).
 
 Backups on the same disk as the database guard against mistakes and bad migrations, not against losing the machine. Copy the whole `backups/` folder elsewhere too, for example with `rclone sync` to R2 or OCI Object Storage: only new zips and new files change, so each sync sends about a megabyte.
 

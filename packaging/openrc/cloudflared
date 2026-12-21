@@ -1,0 +1,46 @@
+#!/sbin/openrc-run
+# OpenRC service for the Cloudflare Tunnel connector on Alpine Linux. Alpine has no
+# cloudflared package, and `cloudflared service install` writes a systemd or SysV
+# service, so use this one instead. See docs/deployment/cloudflare.md.
+#
+#   # cloudflared is a static Go program: Cloudflare's linux-amd64 release runs on musl
+#   doas install -m 755 cloudflared-linux-amd64 /usr/local/bin/cloudflared
+#   doas addgroup -S cloudflared && doas adduser -S -D -H -s /sbin/nologin -G cloudflared cloudflared
+#   doas install -m 755 packaging/openrc/cloudflared /etc/init.d/
+#   doas install -m 600 /dev/null /etc/conf.d/cloudflared
+#   echo 'TUNNEL_TOKEN="<token from the dashboard>"' | doas tee /etc/conf.d/cloudflared
+#   doas rc-update add cloudflared default && doas rc-service cloudflared start
+
+name="cloudflared"
+description="Cloudflare Tunnel connector"
+
+command="/usr/local/bin/cloudflared"
+# No self-updates: they would replace the binary outside the package manager.
+command_args="tunnel --no-autoupdate run"
+command_user="cloudflared:cloudflared"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=0
+no_new_privs="yes"
+output_logger="logger -t cloudflared -p daemon.info"
+error_logger="logger -t cloudflared -p daemon.info"
+
+# cloudflared uses about 30-50 MB; cap it like recipes-server (cgroups v2, see there).
+rc_cgroup_settings="
+memory.high 80M
+memory.max 120M
+"
+
+depend() {
+	need net
+	use dns logger
+}
+
+start_pre() {
+	if [ -z "${TUNNEL_TOKEN}" ]; then
+		eerror "Set TUNNEL_TOKEN in /etc/conf.d/${RC_SVCNAME}"
+		return 1
+	fi
+	# Read from the environment, so the token doesn't show in the process list.
+	export TUNNEL_TOKEN
+}

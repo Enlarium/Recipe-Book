@@ -16,9 +16,8 @@
 | Login succeeds but you're immediately asked again | Plain http with a secure cookie: set `auth.cookie_secure = false` locally |
 | "Too many failed attempts" (429) | 5 wrong passwords in 15 minutes from one address. Wait, or restart the server |
 | Every request answers `Forbidden` (403) | `server.proxy_secret` is set, so only the Cloudflare Worker gets in. Leave it empty locally |
-| Executable: ``GLIBC_2.35' not found`` | The host is older than Debian 12 / Ubuntu 22.04: upgrade it, or run from a checkout with `uv` |
+| Executable: `not found` although the file is there, or `Error loading shared library` | It is a musl build and the host isn't Alpine (or is older than Alpine 3.25). Run it on Alpine, or from a checkout with `uv` |
 | Executable can't find its libraries | It was copied out of its folder. Keep the folder together and link to it ([Server installation](deployment/server.md#install-the-executables)) |
-| `build.sh`: Docker can't run `linux/<arch>` | Run the QEMU setup command the script prints, once |
 | Importer: `Could not resolve authentication method` | Run `ant auth login` or set `anthropic.api_key`, then `recipes import extract` again |
 | Restore: missing `files/` | A rotated backup needs the `files/` folder next to it ([Backups](guides/backups.md#rotating-backups)) |
 | Search results load full-size photos after a restore | Thumbnails aren't in backups: run `recipes thumbnails` |

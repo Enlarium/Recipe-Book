@@ -14,6 +14,6 @@ The web interface runs as a **Cloudflare Worker** (`worker/`). It serves the bui
 - 1 GB of RAM, of which PostgreSQL and the server share a budget of 512 MB
 - a network-attached boot volume
 
-The executables are built for Linux and need **glibc 2.35 or newer**: Debian 12+, Ubuntu 22.04+ or Raspberry Pi OS bookworm+. musl-based distributions such as Alpine can't run them. Builds exist for amd64 and arm64 ([Build instructions](build-instructions.md#standalone-executables)).
+The machine runs **Alpine Linux edge**, with OpenRC as its init system. The executables are built for it: amd64 only, linked against musl (built on Alpine 3.25, so they need musl from Alpine 3.25 or newer). They don't run on glibc distributions such as Debian or Ubuntu ([Build instructions](build-instructions.md#standalone-executables)).
 
 How the server fits in that budget, and how to set up such a machine: [Small machines](deployment/small-machines.md). Installing the executables: [Server installation](deployment/server.md).

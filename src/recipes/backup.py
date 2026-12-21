@@ -5,8 +5,8 @@
     recipes backup restore recipes-backup.zip [--replace]
     recipes backup rotate
 
-``rotate`` is the scheduled form (packaging/recipes-backup.timer runs it every 12
-hours). It writes ``recipes-backup-<UTC time>.zip`` into ``backup.dir``, then deletes
+``rotate`` is the scheduled form (packaging/openrc/recipes-backup.crontab runs it
+every 12 hours). It writes ``recipes-backup-<UTC time>.zip`` into ``backup.dir``, then deletes
 all but the newest ``backup.keep`` such files there. Other files in that folder are
 never touched.
 

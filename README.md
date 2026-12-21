@@ -20,7 +20,7 @@ browser ──https──> Cloudflare Worker ──tunnel──> recipes-server 
 | Worker | `worker/` | Cloudflare Worker: serves the page, forwards `/api/*` |
 | Server and admin tool | `src/recipes/` | Python, FastAPI, SQLAlchemy, Alembic |
 | Database | `src/recipes/migrations/` | PostgreSQL 17 |
-| Packaging | `packaging/` | PyInstaller executables `recipes` and `recipes-server`, systemd units |
+| Packaging | `packaging/` | PyInstaller executables `recipes` and `recipes-server` (Alpine, amd64), OpenRC service |
 
 The household shares one password. All settings live in one TOML file. Production runs on a 1 GB Oracle Cloud VM.
 
@@ -66,7 +66,7 @@ The full walkthrough is in [Local setup](docs/local-setup.md).
 
 - [Build instructions](docs/build-instructions.md): each subproject, and the standalone executables
 - [Platform](docs/platform.md): where each part runs
-- [Server installation](docs/deployment/server.md): executables and systemd
+- [Server installation](docs/deployment/server.md): executables and OpenRC on Alpine
 - [Small machines](docs/deployment/small-machines.md): fitting in 512 MB
 - [Cloudflare deployment](docs/deployment/cloudflare.md): the Worker and the tunnel
 

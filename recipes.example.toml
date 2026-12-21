@@ -54,7 +54,7 @@ rules = "import_rules.toml"
 model = "claude-opus-5-5"
 
 [backup]
-# `recipes backup rotate` (run every 12 hours by packaging/recipes-backup.timer)
+# `recipes backup rotate` (run every 12 hours by packaging/openrc/recipes-backup.crontab)
 # writes recipes-backup-<UTC time>.zip here, then deletes all but the newest `keep`.
 # Stored files go once into <dir>/files/, shared by these backups; keep it with them.
 dir = "backups"

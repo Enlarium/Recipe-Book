@@ -12,7 +12,7 @@
 #
 # Build the web interface first (cd frontend && npm run build): its output in
 # src/recipes/api/static/build/ is bundled. packaging/build.sh does both, in Docker,
-# for linux/amd64 and linux/arm64.
+# for Alpine Linux (musl) on amd64.
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules

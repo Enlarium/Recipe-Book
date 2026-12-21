@@ -2,7 +2,7 @@
 
 The target is an Oracle Cloud **VM.Standard.E2.1.Micro** ([Platform](../platform.md)): PostgreSQL and `recipes-server` share about 512 MB of its 1 GB of RAM, and the OS gets the rest. The same setup suits any machine of that size.
 
-The machine needs no Python: copy the executables built by `packaging/build.sh amd64` ([Build instructions](../build-instructions.md#standalone-executables)), and install them as in [Server installation](server.md).
+The machine needs no Python: copy the executables built by `packaging/build.sh` (Alpine, musl, amd64) ([Build instructions](../build-instructions.md#standalone-executables)), and install them as in [Server installation](server.md).
 
 ## What was measured
 
@@ -17,7 +17,9 @@ Measured on 2026-12-21 in Docker with `--memory=512m --cpus=0.125`, on a copy of
 
 At 1/8 of a CPU a recipe page takes about 90 ms and a login about 350 ms. A burst of requests queues: the slowest page in the run took 0.6 s, the slowest search 0.9 s. The server starts serving 9 seconds after launch, including migrations. File downloads and the web page itself take 1–3 ms, because nothing is computed for them.
 
-These are one run's numbers, not guarantees: more recipes, bigger search pages or many people at once will raise them. Check on the real machine with `systemctl status recipes-server` (it shows memory) and `free -m`.
+These are one run's numbers, not guarantees: more recipes, bigger search pages or many people at once will raise them. Check on the real machine with `cat /sys/fs/cgroup/openrc.recipes-server/memory.current` and `free -m`.
+
+**On musl (Alpine).** Remeasured on 2026-12-21 with the musl build on `alpine:edge` against the glibc build on Debian 12, same data, limits and load (232 recipes, 40 file downloads per round, 6 rounds): after the load the server held 113 MB resident (peak 130 MB) on musl and 116 MB (peak 132 MB) on glibc. Request times matched within 0.1 s; a login took 0.7 s against 0.6 s. Startup is slower on musl, about 16 s against 12.5 s at 1/8 of a CPU, including migrations. A `backup rotate` run peaked at 60 MiB (its cgroup's count).
 
 ## What makes it fit
 
@@ -25,7 +27,7 @@ These are one run's numbers, not guarantees: more recipes, bigger search pages o
 
 **A small connection pool.** `database.pool_size = 2` and `max_overflow = 1`: with one thread the server uses one connection at a time. Each PostgreSQL connection is a process of its own, so fewer connections means less memory on the database side.
 
-**Memory goes back to the system.** At startup the server sets a fixed glibc mmap threshold (`recipes.server.tune_malloc`). Otherwise glibc keeps a large freed block, such as the 16 MB a login's scrypt hash needs, inside the process for good. In the measurements this took the settled size from 145 MB down to 111 MB.
+**Memory goes back to the system.** musl's allocator hands every large block (over about 128 KB) to the system with its own `mmap` and returns it on `free`, so a freed block such as the 16 MB a login's scrypt hash needs doesn't stay in the process. Under glibc the server had to set a fixed mmap threshold for this (`recipes.server.tune_malloc`, which took the settled size from 145 MB down to 111 MB); on musl that function finds no glibc and does nothing.
 
 **Migrations run in a child process.** Alembic and the migration scripts load in a forked child that exits when done, so they don't stay in the server's memory (about 12 MB).
 
@@ -46,36 +48,38 @@ These are one run's numbers, not guarantees: more recipes, bigger search pages o
 
 ## Setting up the machine
 
-1. **Swap as a safety net.** Oracle's images come without swap. A 1 GB swapfile means a spike gets slow instead of killed:
+1. **Swap as a safety net.** A 1 GB swapfile means a spike gets slow instead of killed. On Alpine the `swap` service activates the entries in `/etc/fstab` at boot:
 
    ```bash
-   sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile
-   sudo mkswap /swapfile && sudo swapon /swapfile
-   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-   echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/90-swappiness.conf
+   doas fallocate -l 1G /swapfile && doas chmod 600 /swapfile
+   doas mkswap /swapfile && doas swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | doas tee -a /etc/fstab
+   doas rc-update add swap boot
+   echo 'vm.swappiness=10' | doas tee /etc/sysctl.d/90-swappiness.conf
    ```
 
-2. **PostgreSQL with the low-memory settings.** Install PostgreSQL 17 from the distribution, then:
+2. **PostgreSQL with the low-memory settings.** Install the packages from [Server installation](server.md#packages), then create the cluster (its config goes to `/etc/postgresql/`, its data to `/var/lib/postgresql/17/data`):
 
    ```bash
-   sudo cp packaging/postgresql-lowmem.conf /etc/postgresql/17/main/conf.d/
-   sudo systemctl restart postgresql
-   sudo -u postgres createuser --pwprompt recipes
-   sudo -u postgres createdb --owner recipes recipes
+   doas rc-service postgresql setup
+   doas cp packaging/postgresql-lowmem.conf /etc/postgresql/
+   echo "include_if_exists = 'postgresql-lowmem.conf'" | doas tee -a /etc/postgresql/postgresql.conf
+   doas rc-update add postgresql default && doas rc-service postgresql start
+   doas su postgres -c 'createuser recipes && createdb --owner recipes recipes'
    ```
 
-   The file turns off PostgreSQL's TCP listener, because the server connects over the local Unix socket. In `recipes.toml`:
+   The file turns off PostgreSQL's TCP listener, because the server connects over the local Unix socket. Alpine's cluster uses `peer` authentication on that socket, so the `recipes` system user reaches the `recipes` role without a password. In `recipes.toml`:
 
    ```toml
    [database]
-   url = "postgresql+psycopg://recipes:PASSWORD@/recipes?host=/var/run/postgresql"
+   url = "postgresql+psycopg://recipes@/recipes?host=/run/postgresql"
    ```
 
    To try the settings locally first: `docker compose -f docker-compose.yml -f docker-compose.lowmem.yml up -d` (add `-p recipes-lowmem` for a fresh, empty database instead of yours).
 
-3. **The server under systemd.** Follow [Server installation](server.md#run-the-server-under-systemd). The unit caps the server at `MemoryHigh=200M` / `MemoryMax=256M`, so a fault in it can't starve PostgreSQL.
+3. **The server under OpenRC.** Follow [Server installation](server.md#run-the-server-under-openrc). The service caps the server at `memory.high 200M` / `memory.max 256M`, so a fault in it can't starve PostgreSQL. Check that the cap applies: it needs the `cgroups` service.
 
-4. **Backups every 12 hours.** Set `backup.dir = "/var/lib/recipes/backups"` in `/etc/recipes/recipes.toml`, then enable `recipes-backup.timer` ([Server installation](server.md#scheduled-backups), [Backups](../guides/backups.md#rotating-backups)). A run takes a few seconds at the lowest CPU and disk priority and peaked at about 80 MB, capped at `MemoryMax=256M`. Disk: the backups share one copy of each stored file, so 50 backups of the sample data take about 145 MB of files plus 50 × 0.8 MB of rows, about 185 MB in all. That grows only as photos are added. These copies sit on the same disk as the database, so they guard against mistakes and bad migrations, not against losing the VM. Copy them off the machine as well. Sync the whole `backups/` folder (for example `rclone sync` to R2 or OCI Object Storage): only new zips and new files change, so each sync sends about a megabyte.
+4. **Backups every 12 hours.** Set `backup.dir = "/var/lib/recipes/backups"` in `/etc/recipes/recipes.toml`, then install the `recipes` crontab ([Server installation](server.md#scheduled-backups), [Backups](../guides/backups.md#rotating-backups)). A run takes a few seconds at the lowest CPU and disk priority and peaked at about 60 MiB on musl. It has no memory cap. Disk: the backups share one copy of each stored file, so 50 backups of the sample data take about 145 MB of files plus 50 × 0.8 MB of rows, about 185 MB in all. That grows only as photos are added. These copies sit on the same disk as the database, so they guard against mistakes and bad migrations, not against losing the VM. Copy them off the machine as well. Sync the whole `backups/` folder (for example `rclone sync` to R2 or OCI Object Storage): only new zips and new files change, so each sync sends about a megabyte.
 
 5. **Load the data.** Either run `recipes backup restore` with a backup made on another machine, followed by `recipes thumbnails`, or run the importer on the small machine with `recipes import … --workers 1`. Importing (Claude calls, opening Office files, making thumbnails) takes far more memory and CPU than serving, so a bigger machine is the better place for a large batch.
 
