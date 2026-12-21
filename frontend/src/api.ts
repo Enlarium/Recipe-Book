@@ -1,0 +1,162 @@
+// Thin typed wrapper around fetch for the same-origin JSON API.
+// The session lives in an HttpOnly cookie, so nothing here touches credentials.
+
+import type {
+  ConfigurationInput,
+  Ingredient,
+  IngredientDetail,
+  IngredientInput,
+  NewConfigurationInput,
+  RecipeDetail,
+  RecipePatch,
+  SearchResults,
+  TagCategory,
+  TagDetail,
+  TagInput,
+  Unit,
+  UnitDetail,
+  UnitInput,
+} from "./types";
+
+export class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+let unauthorizedHandler: () => void = () => {};
+
+/** Called whenever the API answers 401 (session missing or expired). */
+export function onUnauthorized(handler: () => void): void {
+  unauthorizedHandler = handler;
+}
+
+async function detail(res: Response): Promise<string> {
+  try {
+    const body = await res.json();
+    if (typeof body?.detail === "string") return body.detail;
+    // FastAPI validation errors: [{loc: ["body", "name"], msg: "..."}, ...]
+    if (Array.isArray(body?.detail)) {
+      return body.detail
+        .map((e: { loc?: unknown[]; msg?: string }) => {
+          const where = (e.loc ?? []).filter((p) => p !== "body").join(" › ");
+          return where ? `${where}: ${e.msg}` : e.msg;
+        })
+        .join("; ");
+    }
+  } catch {
+    /* not JSON */
+  }
+  return `${res.status} ${res.statusText}`;
+}
+
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const res = await fetch(path, {
+    credentials: "same-origin",
+    ...init,
+    headers: { Accept: "application/json", ...(init.headers ?? {}) },
+  });
+  if (res.status === 401 && !path.startsWith("/api/login")) unauthorizedHandler();
+  if (!res.ok) throw new HttpError(res.status, await detail(res));
+  return res;
+}
+
+async function getJSON<T>(path: string, params?: URLSearchParams, signal?: AbortSignal): Promise<T> {
+  const qs = params?.toString();
+  const res = await request(qs ? `${path}?${qs}` : path, { signal });
+  return res.json() as Promise<T>;
+}
+
+async function sendJSON<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await request(path, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return res.json() as Promise<T>;
+}
+
+const recipePath = (id: string) => `/api/recipes/${encodeURIComponent(id)}`;
+
+export const api = {
+  searchRecipes: (params: URLSearchParams, signal?: AbortSignal) =>
+    getJSON<SearchResults>("/api/recipes", params, signal),
+
+  /** A source file's bytes (for previews made in the browser). */
+  assetFile: (url: string) => request(url, { headers: { Accept: "*/*" } }),
+
+  recipe: (id: string) => getJSON<RecipeDetail>(`/api/recipes/${encodeURIComponent(id)}`),
+
+  tags: () => getJSON<TagCategory[]>("/api/tags"),
+
+  units: () => getJSON<Unit[]>("/api/units"),
+
+  // Every edit answers with the whole recipe as it now stands.
+  patchRecipe: (id: string, patch: RecipePatch) => sendJSON<RecipeDetail>("PATCH", recipePath(id), patch),
+
+  putInstructions: (id: string, instructions: string[]) =>
+    sendJSON<RecipeDetail>("PUT", `${recipePath(id)}/instructions`, { instructions }),
+
+  putConfiguration: (id: string, configId: string, config: ConfigurationInput) =>
+    sendJSON<RecipeDetail>("PUT", `${recipePath(id)}/configurations/${encodeURIComponent(configId)}`, config),
+
+  addConfiguration: (id: string, config: NewConfigurationInput) =>
+    sendJSON<RecipeDetail>("POST", `${recipePath(id)}/configurations`, config),
+
+  deleteConfiguration: (id: string, configId: string) =>
+    sendJSON<RecipeDetail>("DELETE", `${recipePath(id)}/configurations/${encodeURIComponent(configId)}`),
+
+  findIngredients: (q: string, signal?: AbortSignal) =>
+    getJSON<Ingredient[]>("/api/ingredients", new URLSearchParams({ q, limit: "12" }), signal),
+
+  ingredientsById: (ids: string[]) =>
+    getJSON<Ingredient[]>("/api/ingredients", new URLSearchParams(ids.map((id) => ["id", id]))),
+
+  // --- Catalog: the list tabs. Writes answer with the item as it now stands. ---
+
+  manageIngredients: () => getJSON<IngredientDetail[]>("/api/manage/ingredients"),
+  createIngredient: (body: IngredientInput) => sendJSON<IngredientDetail>("POST", "/api/manage/ingredients", body),
+  updateIngredient: (id: string, body: IngredientInput) =>
+    sendJSON<IngredientDetail>("PATCH", `/api/manage/ingredients/${encodeURIComponent(id)}`, body),
+  mergeIngredients: (keep_id: string, merge_ids: string[]) =>
+    sendJSON<IngredientDetail>("POST", "/api/manage/ingredients/merge", { keep_id, merge_ids }),
+
+  manageUnits: () => getJSON<UnitDetail[]>("/api/manage/units"),
+  createUnit: (body: UnitInput) => sendJSON<UnitDetail>("POST", "/api/manage/units", body),
+  updateUnit: (id: string, body: UnitInput) =>
+    sendJSON<UnitDetail>("PATCH", `/api/manage/units/${encodeURIComponent(id)}`, body),
+
+  manageTags: (category: string) =>
+    getJSON<TagDetail[]>("/api/manage/tags", new URLSearchParams({ category })),
+  createTag: (category: string, body: TagInput) =>
+    sendJSON<TagDetail>("POST", "/api/manage/tags", { ...body, category }),
+  updateTag: (id: string, body: TagInput) =>
+    sendJSON<TagDetail>("PATCH", `/api/manage/tags/${encodeURIComponent(id)}`, body),
+
+  /** 'ok', or the reason the login failed. */
+  async login(password: string): Promise<"ok" | string> {
+    try {
+      await request("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      return "ok";
+    } catch (err) {
+      if (err instanceof HttpError) return err.message;
+      throw err;
+    }
+  },
+
+  async logout(): Promise<void> {
+    await fetch("/api/logout", { method: "POST", credentials: "same-origin" });
+  },
+
+  /** 'ok', 'login' (no valid session), or an error message (e.g. auth not configured). */
+  async session(): Promise<"ok" | "login" | string> {
+    const res = await fetch("/api/session", { credentials: "same-origin" });
+    if (res.ok) return "ok";
+    if (res.status === 401) return "login";
+    return detail(res);
+  },
+};

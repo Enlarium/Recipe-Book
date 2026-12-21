@@ -1,0 +1,11 @@
+# Build context for packaging/Dockerfile: only what the build needs.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!packaging/
+!frontend/
+frontend/node_modules
+src/recipes/api/static/build
+**/__pycache__

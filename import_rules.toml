@@ -1,4 +1,4 @@
-# Rules for `python -m recipes.importer`. See src/recipes/importer/rules.py.
+# Rules for `recipes import` (path: importer.rules in recipes.toml). See src/recipes/importer/rules.py.
 #
 # Folder rules match any folder name in a file's path (case-insensitive), so
 # they apply wherever the folder sits inside a scanned directory or zip.

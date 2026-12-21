@@ -1,6 +1,6 @@
 """SQLAlchemy models for the recipe store.
 
-The schema itself is owned by the Alembic migrations in ``migrations/``; these
+The schema itself is owned by the Alembic migrations in ``recipes/migrations/``; these
 models mirror it (``alembic check`` verifies that they agree). Database-side
 behaviour that SQLAlchemy cannot express (triggers) lives only in migrations.
 """

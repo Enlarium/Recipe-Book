@@ -1,7 +1,7 @@
 [project]
 name = "recipes"
 version = "0.1.0"
-description = "Recipe organizer: storage layer"
+description = "Recipe organizer: storage, importer, web interface"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -18,7 +18,14 @@ dependencies = [
     "rapidfuzz>=4.0.1",
 ]
 
+[project.scripts]
+recipes = "recipes.cli:main"
+recipes-server = "recipes.server:main"
+
 [dependency-groups]
+build = [
+    "pyinstaller>=6.22.3",
+]
 dev = [
     "httpx2>=2.18.1",
     "pytest>=8",

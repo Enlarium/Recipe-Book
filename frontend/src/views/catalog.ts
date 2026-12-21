@@ -1,0 +1,462 @@
+// The list tabs (interface/{categories,seasons,equipment,ingredients,units}):
+// a sidebar with a name search, a sort menu and Create New; on the right, one
+// card per item with the number of recipes that use it.
+//
+// Clicking a card opens the recipe search filtered by that item. Right-click
+// edits it in place (Shift+right-click keeps the browser menu). On the
+// Ingredients tab, cards can be selected and merged into one.
+//
+// The whole list is loaded once and filtered and sorted here; `q` and `sort`
+// live in the URL so reloading or going back keeps them.
+
+import { api } from "../api";
+import { $, debounce, esc } from "../dom";
+import { closeEditor, EditError, field, openEditor, text } from "../editing";
+import { setHeaderInfo } from "../header";
+import { icon, type IconName } from "../icons";
+import { invalidateIngredients, invalidateTags, invalidateUnits } from "../lookups";
+import { createPopover } from "../popover";
+import { type CatalogKind, listHash, replaceHash, searchHash } from "../router";
+import type { IngredientDetail, IngredientInput, TagDetail, TagInput, UnitDetail, UnitInput } from "../types";
+import { input, textarea } from "./recipe-edit";
+
+type Sort = "alpha" | "count";
+
+interface Item {
+  id: string;
+  name: string;
+  recipe_count: number;
+}
+
+/** What differs between the tabs. */
+interface CatalogConfig<T extends Item, In> {
+  /** "ingredient" / "ingredients", for labels and the header pill. */
+  noun: [string, string];
+  load(): Promise<T[]>;
+  /** Text the search box matches, besides the name. */
+  searchText?(item: T): string;
+  /** Markup before the name: an icon, a badge, or nothing. */
+  lead?(item: T): string;
+  subtitle(item: T): string;
+  /** The recipe search filtered to this item. */
+  filter(item: T): URLSearchParams;
+  fields(item: T | null, all: T[]): string;
+  read(form: HTMLFormElement, all: T[], item: T | null): In;
+  /** Wire up the editor's fields; listeners should use `signal`. */
+  setup?(form: HTMLFormElement, signal: AbortSignal): void;
+  create(input: In): Promise<unknown>;
+  update(id: string, input: In): Promise<unknown>;
+  /** The Ingredients tab: select cards and merge them. */
+  merge?(keepId: string, mergeIds: string[]): Promise<unknown>;
+  /** Forget what other pages cached about these items (lookups.ts), after any change. */
+  invalidate(): void;
+}
+
+// --- Shared field readers -------------------------------------------------------------
+
+function requiredName(form: HTMLFormElement, name = "name", label = "Name"): string {
+  const value = text(form, name);
+  if (!value) throw new EditError(`${label} is required`);
+  return value;
+}
+
+function plural(n: number, [one, many]: [string, string]): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+// --- Ingredients ------------------------------------------------------------------------
+
+// Other names: one row each, so a single alias can be fixed or removed.
+function aliasRow(alias: string): string {
+  return `<div class="alias-row">
+    <input class="text-input" name="alias" value="${esc(alias)}" aria-label="Other name" autocomplete="off">
+    <button type="button" class="icon-button small" data-remove-alias aria-label="Remove this name" title="Remove">${icon("close")}</button>
+  </div>`;
+}
+
+function aliasFields(aliases: string[]): string {
+  return `<fieldset class="alias-list">
+    <legend class="field-label">Other names <span class="muted">(searching for any of them finds this ingredient)</span></legend>
+    <div class="alias-rows">${aliases.map(aliasRow).join("")}</div>
+    <button type="button" class="link-button" data-add-alias>${icon("add")}<span>Add another name</span></button>
+  </fieldset>`;
+}
+
+function setupAliases(form: HTMLFormElement, signal: AbortSignal): void {
+  const rows = form.querySelector<HTMLElement>(".alias-rows")!;
+  form.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("[data-add-alias]")) {
+      rows.insertAdjacentHTML("beforeend", aliasRow(""));
+      rows.querySelector<HTMLInputElement>(".alias-row:last-child input")!.focus();
+    } else if (target.closest("[data-remove-alias]")) {
+      const row = target.closest<HTMLElement>(".alias-row")!;
+      const next = row.nextElementSibling ?? row.previousElementSibling;
+      row.remove();
+      (next?.querySelector<HTMLElement>("input") ?? form.querySelector<HTMLElement>("[data-add-alias]"))?.focus();
+    }
+  }, { signal });
+}
+
+function readAliases(form: HTMLFormElement, name: string, all: IngredientDetail[], item: IngredientDetail | null): string[] {
+  const out = new Map<string, string>();
+  for (const el of form.querySelectorAll<HTMLInputElement>("input[name=alias]")) {
+    const alias = el.value.trim();
+    const key = alias.toLowerCase();
+    if (!alias || key === name.toLowerCase() || out.has(key)) continue;
+    const other = all.find((o) => o.id !== item?.id && (o.name.toLowerCase() === key || o.aliases.some((a) => a.toLowerCase() === key)));
+    if (other) {
+      throw new EditError(other.name.toLowerCase() === key
+        ? `“${alias}” is already an ingredient. To combine the two, tick both on the list and merge them.`
+        : `“${alias}” is already another name for ${other.name}`);
+    }
+    out.set(key, alias);
+  }
+  return [...out.values()];
+}
+
+const ingredients: CatalogConfig<IngredientDetail, IngredientInput> = {
+  noun: ["ingredient", "ingredients"],
+  load: api.manageIngredients,
+  searchText: (i) => i.aliases.join(" "),
+  subtitle: (i) =>
+    [i.parent && `in ${i.parent}`, i.aliases.length && `also ${i.aliases.join(", ")}`, i.description]
+      .filter(Boolean)
+      .join(" · "),
+  filter: (i) => new URLSearchParams({ ing: i.id }),
+  fields: (i, all) => `
+    ${input("name", "Name", i?.name)}
+    <label class="field"><span class="field-label">Parent ingredient <span class="muted">(optional; searches for it include this one)</span></span>
+      <input class="text-input" name="parent" list="parent-options" value="${esc(i?.parent ?? "")}" autocomplete="off"></label>
+    <datalist id="parent-options">${all.filter((o) => o.id !== i?.id).map((o) => `<option value="${esc(o.name)}">`).join("")}</datalist>
+    ${aliasFields(i?.aliases ?? [])}
+    ${textarea("description", "Description", i?.description, 2)}`,
+  setup: setupAliases,
+  read(form, all, item) {
+    const parentName = text(form, "parent");
+    let parent_id: string | null = null;
+    if (parentName) {
+      const parent = all.find((o) => o.name.toLowerCase() === parentName.toLowerCase());
+      if (!parent) throw new EditError(`There is no ingredient named “${parentName}”`);
+      parent_id = parent.id;
+    }
+    const name = requiredName(form);
+    return {
+      name,
+      description: text(form, "description"),
+      parent_id,
+      aliases: readAliases(form, name, all, item),
+    };
+  },
+  create: api.createIngredient,
+  update: api.updateIngredient,
+  merge: api.mergeIngredients,
+  invalidate: invalidateIngredients,
+};
+
+// --- Units --------------------------------------------------------------------------------
+
+const UNIT_TYPES = ["mass", "volume", "count", "length", "temperature", "other"];
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+const units: CatalogConfig<UnitDetail, UnitInput> = {
+  noun: ["unit", "units"],
+  load: api.manageUnits,
+  searchText: (u) => `${u.abbreviation} ${u.unit_type}`,
+  lead: (u) => `<span class="unit-badge">${esc(u.abbreviation)}</span>`,
+  subtitle: (u) => capitalize(u.unit_type),
+  filter: (u) => new URLSearchParams({ unit: u.id }),
+  fields: (u) => `
+    <div class="field-row">
+      ${input("name", "Name", u?.name)}
+      ${input("abbreviation", "Abbreviation", u?.abbreviation)}
+    </div>
+    <label class="field"><span class="field-label">Type</span>
+      <select class="text-input" name="unit_type">${UNIT_TYPES.map((t) =>
+        `<option value="${t}" ${t === (u?.unit_type ?? "count") ? "selected" : ""}>${capitalize(t)}</option>`).join("")}
+      </select></label>`,
+  read: (form) => ({
+    name: requiredName(form),
+    abbreviation: requiredName(form, "abbreviation", "Abbreviation"),
+    unit_type: field<HTMLSelectElement>(form, "unit_type").value,
+  }),
+  create: api.createUnit,
+  update: api.updateUnit,
+  invalidate: invalidateUnits,
+};
+
+// --- Tags (seasons, categories, equipment) -------------------------------------------------
+
+function tags(category: string, noun: [string, string], iconName: IconName): CatalogConfig<TagDetail, TagInput> {
+  return {
+    noun,
+    load: () => api.manageTags(category),
+    lead: () => `<span class="entity-icon">${icon(iconName)}</span>`,
+    subtitle: (t) => t.description ?? "",
+    filter: (t) => new URLSearchParams({ tag: t.id }),
+    fields: (t, all) => `
+      ${input("name", "Name", t?.name)}
+      <label class="field"><span class="field-label">Belongs under <span class="muted">(optional; filtering by it includes this one)</span></span>
+        <select class="text-input" name="parent">
+          <option value="">—</option>
+          ${all.filter((o) => o.id !== t?.id).map((o) =>
+            `<option value="${esc(o.id)}" ${o.id === t?.parent_id ? "selected" : ""}>${esc(o.name)}</option>`).join("")}
+        </select></label>
+      ${textarea("description", "Description", t?.description, 2)}`,
+    read: (form) => ({
+      name: requiredName(form),
+      description: text(form, "description"),
+      parent_id: field<HTMLSelectElement>(form, "parent").value || null,
+    }),
+    create: (body) => api.createTag(category, body),
+    update: api.updateTag,
+    invalidate: invalidateTags,
+  };
+}
+
+// --- The page -------------------------------------------------------------------------------
+
+export function mountCatalog(root: HTMLElement, kind: CatalogKind, params: URLSearchParams): () => void {
+  switch (kind) {
+    case "ingredients": return mount(root, kind, params, ingredients);
+    case "units": return mount(root, kind, params, units);
+    case "seasons": return mount(root, kind, params, tags("Season", ["season", "seasons"], "calendar_month"));
+    case "categories": return mount(root, kind, params, tags("Recipe category", ["category", "categories"], "restaurant"));
+    case "equipment": return mount(root, kind, params, tags("Equipment", ["piece of equipment", "pieces of equipment"], "skillet"));
+  }
+}
+
+function mount<T extends Item, In>(
+  root: HTMLElement, kind: CatalogKind, params: URLSearchParams, cfg: CatalogConfig<T, In>,
+): () => void {
+  const ac = new AbortController();
+  const on = <K extends keyof HTMLElementEventMap>(
+    target: EventTarget, type: K, handler: (e: HTMLElementEventMap[K]) => void,
+  ) => target.addEventListener(type, handler as EventListener, { signal: ac.signal });
+
+  let q = params.get("q") ?? "";
+  let sort: Sort = params.get("sort") === "count" ? "count" : "alpha";
+  let items: T[] = [];
+  const selected = new Set<string>();
+  const [one, many] = cfg.noun;
+
+  root.innerHTML = `
+    <div class="search-page catalog-page${cfg.merge ? " selectable" : ""}">
+      <aside class="sidebar" aria-label="${esc(capitalize(many))} search and sort">
+        <div class="sidebar-filters">
+          <div class="search-row">
+            <form class="searchbar" role="search">
+              <input id="q" type="search" placeholder="Search by name..." aria-label="Search ${esc(many)} by name"
+                     value="${esc(q)}" autocomplete="off">
+              <button type="submit" class="searchbar-button" aria-label="Search">${icon("search")}</button>
+            </form>
+            <button type="button" class="icon-button sort-button" aria-label="Sort options" aria-haspopup="menu">
+              ${icon("sort", "icon-primary")}${icon("arrow_drop_down", "icon-small")}</button>
+          </div>
+          <p class="hint catalog-hint">Click to see its recipes · right-click to edit${cfg.merge ? " · tick several to merge" : ""}</p>
+        </div>
+        <div class="sidebar-actions">
+          ${cfg.merge ? `<button type="button" class="button merge-button" hidden>${icon("merge")}<span></span></button>` : ""}
+          <button type="button" class="button primary create-new">${icon("add")}<span>Create New</span></button>
+        </div>
+      </aside>
+      <section class="results">
+        <ul class="result-list entity-list" aria-live="polite"></ul>
+        <p class="results-status muted">Loading…</p>
+      </section>
+    </div>`;
+
+  const qInput = $<HTMLInputElement>("#q", root);
+  const list = $<HTMLUListElement>(".entity-list", root);
+  const status = $<HTMLParagraphElement>(".results-status", root);
+  const sortButton = $<HTMLButtonElement>(".sort-button", root);
+  const mergeButton = cfg.merge ? $<HTMLButtonElement>(".merge-button", root) : null;
+  const pop = createPopover(root, ac.signal);
+
+  // --- Rendering ------------------------------------------------------------------------
+
+  function visible(): T[] {
+    const key = q.trim().toLowerCase();
+    const shown = key
+      ? items.filter((i) => `${i.name} ${cfg.searchText?.(i) ?? ""}`.toLowerCase().includes(key))
+      : [...items];
+    const byName = (a: T, b: T) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+    return shown.sort(sort === "count" ? (a, b) => b.recipe_count - a.recipe_count || byName(a, b) : byName);
+  }
+
+  function card(item: T): string {
+    const sub = cfg.subtitle(item);
+    return `<li class="entity" data-id="${esc(item.id)}">
+      ${cfg.merge ? `<label class="entity-select" title="Select to merge">
+        <input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? "checked" : ""} aria-label="Select ${esc(item.name)}"></label>` : ""}
+      <a class="result entity-card" href="${esc(searchHash(cfg.filter(item)))}">
+        ${cfg.lead?.(item) ?? ""}
+        <span class="entity-text">
+          <span class="result-name">${esc(item.name)}</span>
+          ${sub ? `<span class="entity-sub">${esc(sub)}</span>` : ""}
+        </span>
+        <span class="count-badge">${esc(plural(item.recipe_count, ["recipe", "recipes"]))}</span>
+      </a>
+    </li>`;
+  }
+
+  function render() {
+    closeEditor(false);
+    const shown = visible();
+    list.innerHTML = shown.map(card).join("");
+    status.textContent = items.length === 0
+      ? `No ${many} yet.`
+      : shown.length === 0 ? `No ${many} match “${q.trim()}”.` : "";
+    setHeaderInfo({ text: plural(shown.length, cfg.noun) });
+    renderSelection();
+  }
+
+  function renderSelection() {
+    for (const id of [...selected]) if (!items.some((i) => i.id === id)) selected.delete(id);
+    root.querySelector(".catalog-page")?.classList.toggle("selecting", selected.size > 0);
+    if (!mergeButton) return;
+    mergeButton.hidden = selected.size < 2;
+    $("span", mergeButton).textContent = `Merge selected (${selected.size})`;
+  }
+
+  function saveUrl() {
+    const p = new URLSearchParams();
+    if (q) p.set("q", q);
+    if (sort !== "alpha") p.set("sort", sort);
+    replaceHash(listHash(kind, p));
+  }
+
+  async function load() {
+    try {
+      items = await cfg.load();
+      if (!ac.signal.aborted) render();
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      status.innerHTML = `<span class="error">Could not load the ${esc(many)}: ${esc((err as Error).message)}</span>`;
+    }
+  }
+
+  // --- Search and sort -------------------------------------------------------------------
+
+  on($(".searchbar", root), "submit", (e) => e.preventDefault());
+  on(qInput, "input", debounce(() => {
+    if (q === qInput.value) return;
+    q = qInput.value;
+    saveUrl();
+    render();
+  }, 120));
+
+  const sortItem = (value: Sort, label: string, iconName: IconName) => `
+    <button type="button" class="menu-item sort-option${sort === value ? " active" : ""}" role="menuitemradio"
+            aria-checked="${sort === value}" data-sort="${value}">
+      <span class="menu-label">${label}</span>${icon(iconName)}</button>`;
+
+  on(sortButton, "click", () => {
+    pop.toggle(sortButton, `
+      <div class="popover-title">Sort by</div>
+      <div role="menu">
+        ${sortItem("alpha", "Alphabetic (A–Z)", "sort_by_alpha")}
+        ${sortItem("count", "Reference count", "tag")}
+      </div>`);
+  });
+  on(pop.el, "click", (e) => {
+    const value = (e.target as HTMLElement).closest<HTMLElement>("[data-sort]")?.dataset.sort;
+    if (value !== "alpha" && value !== "count") return;
+    sort = value;
+    pop.close();
+    saveUrl();
+    render();
+  });
+
+  // --- Editing ---------------------------------------------------------------------------
+
+  function edit(item: T | null, host: HTMLElement) {
+    openEditor({
+      host,
+      created: item === null,
+      title: item ? `Edit ${item.name}` : `New ${one}`,
+      fields: cfg.fields(item, items),
+      setup: cfg.setup,
+      async save(form) {
+        const body = cfg.read(form, items, item);
+        if (item) await cfg.update(item.id, body);
+        else await cfg.create(body);
+        cfg.invalidate();
+        await load(); // counts and parents may have changed elsewhere in the list
+      },
+    });
+  }
+
+  on(list, "contextmenu", (e) => {
+    const target = e.target as HTMLElement;
+    if (e.shiftKey || target.closest(".editor")) return;
+    const li = target.closest<HTMLElement>("li.entity");
+    const item = items.find((i) => i.id === li?.dataset.id);
+    if (!li || !item) return;
+    e.preventDefault();
+    edit(item, li);
+  });
+
+  on($(".create-new", root), "click", () => {
+    const host = document.createElement("li");
+    host.className = "entity new";
+    list.prepend(host);
+    root.querySelector<HTMLElement>(".results")!.scrollTop = 0;
+    edit(null, host);
+  });
+
+  // --- Selecting and merging (Ingredients) ---------------------------------------------
+
+  on(list, "change", (e) => {
+    const box = e.target as HTMLInputElement;
+    if (!box.closest(".entity-select")) return;
+    if (box.checked) selected.add(box.value);
+    else selected.delete(box.value);
+    renderSelection();
+  });
+
+  if (mergeButton && cfg.merge) {
+    const merge = cfg.merge;
+    on(mergeButton, "click", () => {
+      const chosen = items.filter((i) => selected.has(i.id));
+      if (chosen.length < 2) return;
+      const keep = [...chosen].sort((a, b) => b.recipe_count - a.recipe_count)[0];
+      const host = document.createElement("li");
+      host.className = "entity new";
+      list.prepend(host);
+      root.querySelector<HTMLElement>(".results")!.scrollTop = 0;
+      openEditor({
+        host,
+        created: true,
+        title: `Merge ${chosen.length} ${many}`,
+        fields: `
+          <fieldset class="tag-group merge-choices">
+            <legend>Keep</legend>
+            ${chosen.map((i) => `<label class="check"><input type="radio" name="keep" value="${esc(i.id)}"
+              ${i === keep ? "checked" : ""}> <span>${esc(i.name)} <span class="muted">· ${esc(plural(i.recipe_count, ["recipe", "recipes"]))}</span></span></label>`).join("")}
+          </fieldset>
+          <p class="field-help muted">The other names become aliases of the one you keep, and every recipe using them is updated. This cannot be undone.</p>`,
+        async save(form) {
+          const keepId = form.querySelector<HTMLInputElement>("input[name=keep]:checked")?.value;
+          if (!keepId) throw new EditError("Choose the ingredient to keep");
+          await merge(keepId, chosen.map((i) => i.id).filter((id) => id !== keepId));
+          cfg.invalidate();
+          selected.clear();
+          await load();
+        },
+      });
+    });
+  }
+
+  // --- Start -----------------------------------------------------------------------------
+
+  saveUrl();
+  setHeaderInfo({ text: `Loading ${many}…` });
+  void load();
+
+  return () => {
+    ac.abort();
+    closeEditor(false);
+    setHeaderInfo(null);
+  };
+}

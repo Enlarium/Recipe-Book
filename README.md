@@ -252,49 +252,100 @@ Requires [uv](https://docs.astral.sh/uv/) and Docker. For a full walkthrough (da
 
 ```bash
 docker compose up -d                       # PostgreSQL 17 on localhost:5432
-export DATABASE_URL=postgresql+psycopg://recipes:recipes@localhost:5432/recipes
-uv run alembic upgrade head                # apply migrations
+uv run recipes config init --insecure-cookie   # writes ./recipes.toml; asks for the login password
+uv run recipes migrate                     # apply migrations
 uv run pytest                              # tests use a separate <db>_test database
 ```
 
-### Test interface
+### Configuration
+
+All settings live in one TOML file, `recipes.toml`. [`recipes.example.toml`](recipes.example.toml) lists every key. The programs don't read environment variables. They look for the file in this order: `--config PATH`, `./recipes.toml`, `~/.config/recipes/recipes.toml`, `/etc/recipes/recipes.toml`. Relative paths in the file resolve against the file's own directory. The file holds the password hash, the session secret and optionally an Anthropic API key, so keep it `chmod 600`. `recipes config init` writes it that way, and the programs warn if it's readable by others. `recipes config check` prints the settings in use, with secrets hidden, and tests the database connection.
+
+| Section | Keys |
+|:--|:--|
+| `[database]` | `url` (required) |
+| `[storage]` | `asset_dir` (`assets`) |
+| `[server]` | `host` (`127.0.0.1`), `port` (`8000`), `migrate_on_start` (`true`) |
+| `[auth]` | `password_hash`, `session_secret`, `cookie_secure` (`true`) |
+| `[importer]` | `workspace_dir` (`import`), `rules` (`import_rules.toml`), `model` (`claude-opus-5-5`) |
+| `[anthropic]` | `api_key` (empty: use `ant auth login`) |
+
+### Executables
+
+The project builds two standalone executables. Neither needs Python on the host:
+
+| Executable | What it does |
+|:--|:--|
+| `recipes-server` | The web interface and JSON API. It applies migrations on start, then serves on `server.host:server.port` |
+| `recipes` | The admin tool: `config init\|check`, `migrate`, `import …`, `backup …`, `auth hash-password\|new-secret` |
+
+In a checkout, `uv run recipes …` and `uv run recipes-server` run the same code.
+
+### Web interface
 
 ```bash
 uv run python scripts/seed_sample.py       # optional: a few sample recipes and tags (idempotent)
-uv run uvicorn recipes.api.app:app --host 0.0.0.0 --port 8000
+cd frontend && npm install && npm run build && cd ..   # TypeScript → src/recipes/api/static/build/
+uv run recipes-server                      # http://localhost:8000 (server.host/port in recipes.toml)
 ```
 
-Open http://localhost:8000 to search recipe names and filter by tags. A recipe must have every selected tag, or a child of one. The page uses only the JSON API:
+Open http://localhost:8000 and log in with the shared password. The interface (`frontend/`, plain TypeScript bundled by esbuild) has two landscape pages: a search page with a filter sidebar, and a recipe page with ingredients, instructions, source files and a configuration selector. Spreadsheets, Word files and text files open in an inline viewer; the browser reads them itself (`frontend/src/preview/`), so the server only sends the file. Search results come back in a random order: each new search reshuffles, and scrolling down loads more in the same order.
+
+Existing recipes are edited on the recipe page. **Right-click** a section to edit it in place: the name and description, a step, an ingredient line (with its substitutions), the notes, the tags, the rating-and-times pill in the top bar, or the configuration button (or a configuration in its menu). **Click the empty space** at the end of a list (ingredients, instructions, the configuration menu) to add an entry. Enter or Ctrl+Enter saves, Escape cancels, and Shift+right-click still opens the browser's own menu. An ingredient name that doesn't exist yet is created when the line is saved. Creating new recipes is not supported yet.
+
+Every data route requires the session cookie that `POST /api/login` sets (HttpOnly, SameSite=Strict, signed with `auth.session_secret`, valid 90 days). Changing the secret logs everyone out. Without `auth.password_hash` and `auth.session_secret`, the API answers 503. The page uses only the JSON API:
 
 | Endpoint | Description |
 |:--|:--|
-| `GET /api/recipes?q=&tag=<id>&tag=<id>&limit=&offset=` | Name substring search (case-insensitive) + tag filter |
-| `GET /api/recipes/{id}` | Full recipe: configurations, ingredients with substitutions, instructions |
+| `POST /api/login` `{"password": …}` · `POST /api/logout` · `GET /api/session` | Session cookie; 5 failed logins per 15 min per client → 429 |
+| `GET /api/recipes?q=&tag=&ingredient=&exclude_ingredient=&optional_ingredient=&min_optional=&max_minutes=&seed=&limit=&offset=` | Search → `{total, items}` (see below) |
+| `GET /api/recipes/{id}` | Full recipe: configurations, ingredients with substitutions, instructions, source files |
 | `GET /api/tags` | Tags grouped by category |
+| `GET /api/ingredients?q=` / `?id=<id>&id=…` | Ingredient autocomplete by name or alias / lookup by id |
+| `GET /api/assets/{id}` | A stored file (images and PDFs inline, other types as downloads) |
+| `GET /api/assets/{id}/thumbnail` | A photo's small WebP copy (`recipes thumbnails` makes them), or the photo itself if there is none |
+| `GET /api/units` | Units of measure |
+| `PATCH /api/recipes/{id}` | Change name, description, notes, rating, times, default configuration and/or tags (`tag_ids` replaces them); fields left out stay |
+| `PUT /api/recipes/{id}/instructions` `{"instructions": […]}` | Replace the steps, in order |
+| `PUT /api/recipes/{id}/configurations/{cid}` | Change a configuration's name, description and servings; with `ingredients`, replace its lines. An option names an `ingredient_id`, or an `ingredient_name` that is created if unknown |
+| `POST /api/recipes/{id}/configurations` | Add a configuration, optionally copying the lines of another (`copy_from`) |
+| `DELETE /api/recipes/{id}/configurations/{cid}` | Delete a configuration (409 for the last one; the default moves to another) |
+
+Every edit answers with the whole recipe as it now stands, like `GET /api/recipes/{id}`.
+
+Search filters, all combined with AND:
+
+- `q`: words that must all appear in the name, in any order, ignoring case and accents ("gulyas" finds "Gulyás"). Each word matches as a substring, or, from four letters on, as a whole name word with a typo (one edit under eight letters, two from eight on), so `thai bique` finds "Thai Shrimp Bisque".
+- `tag`: OR within a tag category, AND across categories ("Winter or Fall" and "Crockpot"). A parent tag matches its children.
+- `ingredient` (required): used as any option, default or substitution, in any configuration. A parent ingredient matches its children.
+- `exclude_ingredient` (rejected): not used as a *default* option in any configuration. A recipe that only lists it as a substitution still matches.
+- `optional_ingredient` + `min_optional` (default 1): uses at least that many of them.
+- `max_minutes`: preparation + cooking + resting time is at most this. Recipes with no times recorded are left out.
+- `seed`: random order, stable for the seed so pages don't overlap. Without it, results sort by name.
 
 The schema design is described in [docs/schema.md](docs/schema.md).
 
 ### Backups
 
 ```bash
-uv run python -m recipes.backup create backup.zip          # database rows + stored originals
-uv run python -m recipes.backup restore backup.zip         # into an empty DB; --replace to overwrite
+recipes backup create backup.zip          # database rows + stored originals
+recipes backup restore backup.zip         # into an empty DB; --replace to overwrite
 ```
 
-One zip holds every table (as JSON lines) and every file in `$ASSET_DIR` that the database references, so it works for backups and for moving the data elsewhere. A restore migrates to the backup's schema revision, loads the rows, and upgrades to head. See [docs/local-setup.md](docs/local-setup.md#day-to-day).
+One zip holds every table (as JSON lines) and every file in `storage.asset_dir` that the database references, so it works for backups and for moving the data elsewhere. A restore migrates to the backup's schema revision, loads the rows, and upgrades to head. See [docs/local-setup.md](docs/local-setup.md#day-to-day).
 
 ### Importing recipes
 
-`python -m recipes.importer` ports recipe files (xlsx, docx, PDF, photos) into the database. It is meant to be re-run whenever new recipes arrive: files are tracked by SHA-256, so a new batch only processes files it has never seen.
+`recipes import` ports recipe files (xlsx, docx, PDF, photos) into the database. It is meant to be re-run whenever new recipes arrive: files are tracked by SHA-256, so a new batch only processes files it has never seen.
 
 ```bash
-ant auth login                      # or set ANTHROPIC_API_KEY; only needed for PDFs/photos
-uv run python -m recipes.importer run recipes/Recipes.zip   # scan + triage + extract + draft
-uv run python -m recipes.importer status                    # counts, Claude cost, failures
-uv run python -m recipes.importer review list --status review
-uv run python -m recipes.importer review show chili         # read one draft
-uv run python -m recipes.importer review approve chili      # or edit import/drafts/chili.json first
-uv run python -m recipes.importer load                      # loads 'ready' and 'approved' drafts
+ant auth login                      # or set anthropic.api_key; only needed for PDFs/photos
+recipes import run recipes/Recipes.zip   # scan + triage + extract + draft
+recipes import status                    # counts, Claude cost, failures
+recipes import review list --status review
+recipes import review show chili         # read one draft
+recipes import review approve chili      # or edit import/drafts/chili.json first
+recipes import load                      # loads 'ready' and 'approved' drafts
 ```
 
 How a file is handled is decided per file by `triage` (`triage --explain` prints the reasons):
@@ -314,7 +365,15 @@ Spreadsheet conventions: each ingredient table is a configuration and **the righ
 
 Collection-specific knowledge lives in [`import_rules.toml`](import_rules.toml): folder meanings (category tag, archive, skip, manual) and ingredient aliases. `review ingredients` lists new ingredient names and near-duplicates; add an alias, run `assemble`, and every draft picks it up.
 
-State lives in `$IMPORT_DIR` (default `import/`): `manifest.jsonl`, unpacked archives, per-file extractions, drafts, and a cache of Claude responses. Originals are copied to `$ASSET_DIR` (default `assets/`), the stand-in for object storage (`recipes.storage.files`).
+State lives in `importer.workspace_dir` (default `import/`): `manifest.jsonl`, unpacked archives, per-file extractions, drafts, and a cache of Claude responses. Originals are copied to `storage.asset_dir` (default `assets/`), the stand-in for object storage (`recipes.storage.files`).
+
+### Deploying
+
+```bash
+packaging/build.sh amd64                  # or arm64, or all → dist/<arch>/recipes, dist/<arch>/recipes-server/
+```
+
+The build runs in Docker (`packaging/Dockerfile`). It bundles the TypeScript interface and the migrations with PyInstaller. The executables need glibc 2.35 or newer: Debian 12+, Ubuntu 22.04+, or Raspberry Pi OS bookworm+. A foreign architecture builds under QEMU. To set up a host, copy `recipes` and the `recipes-server/` folder, and write `/etc/recipes/recipes.toml` with `recipes config init`. [`packaging/recipes-server.service`](packaging/recipes-server.service) is an example systemd unit, and its header lists the setup commands. PostgreSQL runs separately on the host. For a machine with 1 GB of RAM or less (such as an OCI E2.1.Micro), see [docs/small-machines.md](docs/small-machines.md).
 
 ## Stages
 

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Recipe Book</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app-styles.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-start">
+    <a class="brand" href="#/search"><span id="brand-icon"></span><span class="brand-name">Recipe Book</span></a>
+  </div>
+  <nav class="tabs" aria-label="Primary sections">
+    <a class="tab" href="#/search" data-tab="search">Recipes</a>
+    <a class="tab" href="#/categories" data-tab="categories">Categories</a>
+    <a class="tab" href="#/seasons" data-tab="seasons">Seasons</a>
+    <a class="tab" href="#/equipment" data-tab="equipment">Equipment</a>
+    <a class="tab" href="#/ingredients" data-tab="ingredients">Ingredients</a>
+    <a class="tab" href="#/units" data-tab="units">Units</a>
+  </nav>
+  <div class="topbar-end">
+    <span id="header-info" class="pill" hidden></span>
+    <button id="logout" type="button" class="button pill-button" title="Log out" hidden>Exit</button>
+  </div>
+</header>
+<main id="view"></main>
+<noscript><p class="center">The Recipe Book needs JavaScript.</p></noscript>
+</body>
+</html>

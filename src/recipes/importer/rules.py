@@ -1,4 +1,4 @@
-"""Import rules from ``import_rules.toml``: folder meanings, ingredient aliases,
+"""Import rules from ``importer.rules`` (default ``import_rules.toml``): folder meanings, ingredient aliases,
 and the knobs triage uses.
 
 Folder rules match any folder name in a file's path, ignoring case::
@@ -18,7 +18,6 @@ Folder rules match any folder name in a file's path, ignoring case::
 
 from __future__ import annotations
 
-import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,7 +62,11 @@ class Rules:
 
 
 def load_rules(path: Path | str | None = None) -> Rules:
-    path = Path(path or os.environ.get("IMPORT_RULES", "import_rules.toml"))
+    if path is None:
+        from recipes import config
+
+        path = config.get().importer.rules
+    path = Path(path)
     if not path.exists():
         return Rules()
     data = tomllib.loads(path.read_text(encoding="utf-8"))

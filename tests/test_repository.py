@@ -195,3 +195,57 @@ def test_assets_and_orphans(session):
 
     repo.archive_recipe(session, recipe.id)
     assert len(repo.get_recipe(session, recipe.id).assets) == 2  # never auto-deleted
+
+
+def test_update_configuration_replaces_lines(session, ingredients):
+    recipe = _cookies(session, ingredients)
+    config = next(c for c in recipe.configurations if c.name == "12 cookies")
+    repo.update_configuration(
+        session,
+        config.id,
+        name="Dozen",
+        servings="12",
+        positions=[
+            PositionSpec([OptionSpec(ingredients["butter"].id, 1)]),
+            PositionSpec([OptionSpec(ingredients["flour"].id, 2), OptionSpec(ingredients["bread_flour"].id, 2)]),
+        ],
+    )
+    repo.check_constraints(session)
+    session.expire_all()
+    config = repo.get_configuration(session, config.id)
+    assert config.name == "Dozen"
+    assert [p.default_option.ingredient.name for p in config.positions] == ["Butter", "Flour"]
+    assert [o.ingredient.name for o in config.positions[1].substitutions] == ["Bread flour"]
+    with pytest.raises(ValueError):
+        repo.update_configuration(session, config.id, recipe_id=None)
+
+
+def test_delete_configuration_moves_default(session, ingredients):
+    recipe = _cookies(session, ingredients)
+    default = recipe.default_configuration_id
+    other = next(c.id for c in recipe.configurations if c.id != default)
+    repo.delete_configuration(session, default)
+    repo.check_constraints(session)
+    assert recipe.default_configuration_id == other
+    with pytest.raises(ValueError):
+        repo.delete_configuration(session, other)
+
+
+def test_set_recipe_tags(session, ingredients):
+    recipe = _cookies(session, ingredients)
+    category = repo.get_tag_category(session, "Recipe category")
+    cookie = repo.create_tag(session, "Cookie", category.id)
+    repo.set_recipe_tags(session, recipe.id, [cookie.id])
+    assert [t.name for t in recipe.tags] == ["Cookie"]
+    with pytest.raises(repo.NotFound):
+        repo.set_recipe_tags(session, recipe.id, [recipe.id])
+    repo.set_recipe_tags(session, recipe.id, [])
+    assert recipe.tags == []
+
+
+def test_ingredient_for_name(session, ingredients):
+    assert repo.ingredient_for_name(session, " plain flour ").id == ingredients["flour"].id
+    created = repo.ingredient_for_name(session, "Rice flour")
+    assert created.name == "Rice flour" and repo.resolve_ingredient(session, "rice FLOUR").id == created.id
+    with pytest.raises(ValueError):
+        repo.ingredient_for_name(session, "  ")

@@ -1,25 +1,81 @@
-"""FastAPI app: a read-only JSON API plus a static test page at ``/``.
+"""FastAPI app: the JSON API under ``/api`` plus the web interface at ``/``.
 
-Run with ``uv run uvicorn recipes.api.app:app --host 0.0.0.0 --port 8000``.
+Every data route requires a session cookie (see :mod:`recipes.api.auth`).
+The static files are public: they hold no data.
+
+Run with ``recipes-server`` (see :mod:`recipes.server`). In development,
+``uv run uvicorn recipes.api.app:app --reload`` also works: settings then come
+from ``./recipes.toml``.
 """
 
+import mimetypes
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from functools import cache
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.staticfiles import StaticFiles
+import anyio.to_thread
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from recipes.storage import make_session_factory, repository
+from recipes import config
+from recipes.storage import files, make_session_factory, repository
 
-from .schemas import RecipeDetail, RecipeSummary, TagCategoryOut, TagOut
+from . import auth
+from .static import BuiltFiles
+from .schemas import (
+    ConfigurationIn,
+    IngredientDetailOut,
+    IngredientIn,
+    IngredientOut,
+    InstructionsIn,
+    LineIn,
+    MergeIn,
+    NewConfigurationIn,
+    NewTagIn,
+    OptionIn,
+    RecipeDetail,
+    RecipePatch,
+    RecipeSummary,
+    SearchResults,
+    TagCategoryOut,
+    TagDetailOut,
+    TagIn,
+    TagOut,
+    UnitDetailOut,
+    UnitIn,
+    UnitOut,
+)
 
-STATIC_DIR = Path(__file__).parent / "static"
+#: The built web interface (frontend/build.mjs writes it).
+STATIC_DIR = Path(__file__).parent / "static" / "build"
 
-app = FastAPI(title="Recipes (test interface)")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # Sync route handlers, and StaticFiles/FileResponse disk reads, all run on
+    # AnyIO's default thread pool (40 threads unless told otherwise). On a small
+    # machine more threads buy no speed, only memory: use server.threads.
+    anyio.to_thread.current_default_thread_limiter().total_tokens = config.get().server.threads
+    yield
+
+
+# Decided at import: recipes-server configures the settings before it imports
+# this module. Anything else (tests, `uvicorn recipes.api.app:app`) gets no docs.
+_docs = config.is_configured() and config.get().server.api_docs
+
+app = FastAPI(
+    title="Recipe Book",
+    lifespan=lifespan,
+    openapi_url="/openapi.json" if _docs else None,
+    docs_url="/docs" if _docs else None,
+    redoc_url=None,
+)
 
 
 @cache
@@ -33,29 +89,258 @@ def get_session() -> Iterator[Session]:
 
 
 SessionDep = Annotated[Session, Depends(get_session)]
+IdList = Annotated[list[uuid.UUID], Query()]
+
+api = APIRouter(prefix="/api", dependencies=[Depends(auth.require_auth)])
 
 
-@app.get("/api/recipes", response_model=list[RecipeSummary])
+def _time_range(raw: str) -> tuple[int | None, int | None]:
+    low, sep, high = raw.partition("-")
+    try:
+        if not sep or not (low or high):
+            raise ValueError
+        bounds = (int(low) if low else None, int(high) if high else None)
+        if any(b is not None and b < 0 for b in bounds):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"time: expected minutes as low-high, low- or -high, got {raw!r}") from None
+    return bounds
+
+
+@api.get("/recipes", response_model=SearchResults)
 def search_recipes(
     session: SessionDep,
     q: str | None = None,
-    tag: Annotated[list[uuid.UUID], Query()] = [],
+    tag: IdList = [],
+    ingredient: IdList = [],
+    exclude_ingredient: IdList = [],
+    optional_ingredient: IdList = [],
+    min_optional: Annotated[int, Query(ge=0)] = 1,
+    max_minutes: Annotated[int | None, Query(ge=0)] = None,
+    time: Annotated[list[str], Query()] = [],
+    unit: IdList = [],
+    seed: Annotated[str | None, Query(max_length=64)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
-    recipes = repository.search_recipes(session, query=q, tag_ids=tag, limit=limit, offset=offset)
-    return [RecipeSummary.of(r) for r in recipes]
+    """Recipes matching every filter. With ``seed`` they come in a random
+    order that stays the same for that seed, so pages don't overlap.
+
+    ``time`` is a total-time range in minutes, ``low-high``, ``low-`` or
+    ``-high``; a recipe matches if it falls in any of them."""
+    criteria = repository.SearchCriteria(
+        query=q,
+        tag_ids=tag,
+        required_ingredients=ingredient,
+        rejected_ingredients=exclude_ingredient,
+        optional_ingredients=optional_ingredient,
+        min_optional=min_optional,
+        max_total_minutes=max_minutes,
+        time_ranges=[_time_range(t) for t in time],
+        unit_ids=unit,
+    )
+    recipes = repository.search_recipes(session, criteria, seed=seed, limit=limit, offset=offset)
+    total = repository.count_recipes(session, criteria)
+    thumbs = repository.recipe_thumbnails(session, (r.id for r in recipes))
+    return SearchResults(total=total, items=[RecipeSummary.of(r, thumbs.get(r.id)) for r in recipes])
 
 
-@app.get("/api/recipes/{recipe_id}", response_model=RecipeDetail)
+@api.get("/recipes/{recipe_id}", response_model=RecipeDetail)
 def get_recipe(session: SessionDep, recipe_id: uuid.UUID):
     try:
-        return RecipeDetail.of(repository.get_recipe(session, recipe_id))
+        recipe = repository.get_recipe(session, recipe_id)
+    except repository.NotFound:
+        raise HTTPException(status_code=404, detail="Recipe not found") from None
+    thumbs = repository.recipe_thumbnails(session, [recipe.id])
+    return RecipeDetail.of(recipe, thumbs.get(recipe.id))
+
+
+# --- Editing ------------------------------------------------------------------
+# Every write commits and answers with the whole recipe as it now stands.
+
+
+def _detail(session: Session, recipe_id: uuid.UUID) -> RecipeDetail:
+    recipe = repository.get_recipe(session, recipe_id)
+    thumbs = repository.recipe_thumbnails(session, [recipe.id])
+    return RecipeDetail.of(recipe, thumbs.get(recipe.id))
+
+
+#: Unique indexes a person can run into by typing a name that is taken.
+_DUPLICATE_MESSAGES = {
+    "uq_ingredient_name_lower": "Another ingredient already has that name",
+    "uq_ingredient_alias_alias_lower": "One of those names is already an alias of another ingredient",
+    "uq_unit_name": "Another unit already has that name",
+    "uq_unit_abbreviation": "Another unit already uses that abbreviation",
+    "uq_tag_category_id_name_lower": "That name is already taken in this list",
+}
+
+
+def _integrity_message(exc: IntegrityError) -> str:
+    diag = getattr(exc.orig, "diag", None)
+    friendly = _DUPLICATE_MESSAGES.get(getattr(diag, "constraint_name", None) or "")
+    if friendly:
+        return friendly
+    message = getattr(diag, "message_primary", None)
+    return f"The change was rejected: {message}" if message else "The change was rejected by the database"
+
+
+def _write(session: Session, recipe_id: uuid.UUID, change) -> RecipeDetail:
+    """Run ``change()``, check every constraint, commit, and return the recipe."""
+    try:
+        change()
+        repository.check_constraints(session)
+        session.commit()
+    except repository.NotFound as exc:
+        session.rollback()
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=_integrity_message(exc)) from None
+    return _detail(session, recipe_id)
+
+
+def _recipe(session: Session, recipe_id: uuid.UUID):
+    try:
+        return repository.get_recipe(session, recipe_id)
     except repository.NotFound:
         raise HTTPException(status_code=404, detail="Recipe not found") from None
 
 
-@app.get("/api/tags", response_model=list[TagCategoryOut])
+def _configuration(session: Session, recipe_id: uuid.UUID, config_id: uuid.UUID):
+    _recipe(session, recipe_id)
+    try:
+        config = repository.get_configuration(session, config_id)
+    except repository.NotFound:
+        config = None
+    if config is None or config.recipe_id != recipe_id:
+        raise HTTPException(status_code=404, detail="Configuration not found")
+    return config
+
+
+def _option_spec(session: Session, o: OptionIn, is_default: bool) -> repository.OptionSpec:
+    ingredient_id = o.ingredient_id or repository.ingredient_for_name(session, o.ingredient_name).id
+    return repository.OptionSpec(
+        ingredient_id=ingredient_id,
+        quantity=o.quantity,
+        unit_id=o.unit_id,
+        preparation=o.preparation,
+        is_default=is_default,
+        notes=o.notes,
+    )
+
+
+def _position_specs(session: Session, lines: list[LineIn]) -> list[repository.PositionSpec]:
+    return [
+        repository.PositionSpec(
+            options=[_option_spec(session, line.option, True)]
+            + [_option_spec(session, s, False) for s in line.substitutions],
+            notes=line.line_notes,
+        )
+        for line in lines
+    ]
+
+
+def _copied_positions(config) -> list[repository.PositionSpec]:
+    return [
+        repository.PositionSpec(
+            options=[
+                repository.OptionSpec(
+                    ingredient_id=o.ingredient_id,
+                    quantity=o.quantity,
+                    unit_id=o.unit_id,
+                    preparation=o.preparation,
+                    is_default=o.is_default,
+                    notes=o.notes,
+                )
+                for o in p.options
+            ],
+            notes=p.notes,
+        )
+        for p in config.positions
+    ]
+
+
+@api.patch("/recipes/{recipe_id}", response_model=RecipeDetail)
+def edit_recipe(session: SessionDep, recipe_id: uuid.UUID, body: RecipePatch):
+    recipe = _recipe(session, recipe_id)
+    fields = {k: getattr(body, k) for k in body.model_fields_set if k != "tag_ids"}
+    default_id = fields.get("default_configuration_id")
+    if default_id is not None and default_id not in {c.id for c in recipe.configurations}:
+        raise HTTPException(status_code=422, detail="The default configuration must belong to this recipe")
+
+    def change():
+        if fields:
+            repository.update_recipe(session, recipe_id, **fields)
+        if body.tag_ids is not None:
+            repository.set_recipe_tags(session, recipe_id, body.tag_ids)
+
+    return _write(session, recipe_id, change)
+
+
+@api.put("/recipes/{recipe_id}/instructions", response_model=RecipeDetail)
+def edit_instructions(session: SessionDep, recipe_id: uuid.UUID, body: InstructionsIn):
+    _recipe(session, recipe_id)
+    return _write(session, recipe_id, lambda: repository.set_instructions(session, recipe_id, body.instructions))
+
+
+@api.put("/recipes/{recipe_id}/configurations/{config_id}", response_model=RecipeDetail)
+def edit_configuration(session: SessionDep, recipe_id: uuid.UUID, config_id: uuid.UUID, body: ConfigurationIn):
+    _configuration(session, recipe_id, config_id)
+
+    def change():
+        positions = None if body.ingredients is None else _position_specs(session, body.ingredients)
+        repository.update_configuration(
+            session,
+            config_id,
+            name=body.name,
+            description=body.description,
+            servings=body.servings,
+            positions=positions,
+        )
+        if body.make_default:
+            repository.update_recipe(session, recipe_id, default_configuration_id=config_id)
+
+    return _write(session, recipe_id, change)
+
+
+@api.post("/recipes/{recipe_id}/configurations", response_model=RecipeDetail, status_code=201)
+def add_configuration(session: SessionDep, recipe_id: uuid.UUID, body: NewConfigurationIn):
+    _recipe(session, recipe_id)
+    source = _configuration(session, recipe_id, body.copy_from) if body.copy_from else None
+
+    def change():
+        if body.ingredients is not None:
+            positions = _position_specs(session, body.ingredients)
+        else:
+            positions = _copied_positions(source) if source else []
+        spec = repository.ConfigurationSpec(
+            name=body.name, description=body.description, servings=body.servings, positions=positions
+        )
+        recipe = repository.get_recipe(session, recipe_id)
+        repository.add_configuration(
+            session, recipe_id, spec, make_default=body.make_default or recipe.default_configuration_id is None
+        )
+
+    return _write(session, recipe_id, change)
+
+
+@api.delete("/recipes/{recipe_id}/configurations/{config_id}", response_model=RecipeDetail)
+def remove_configuration(session: SessionDep, recipe_id: uuid.UUID, config_id: uuid.UUID):
+    config = _configuration(session, recipe_id, config_id)
+    if len(config.recipe.configurations) < 2:
+        raise HTTPException(status_code=409, detail="A recipe needs at least one configuration")
+    return _write(session, recipe_id, lambda: repository.delete_configuration(session, config_id))
+
+
+@api.get("/units", response_model=list[UnitOut])
+def list_units(session: SessionDep):
+    return [UnitOut.of(u) for u in repository.list_units(session)]
+
+
+@api.get("/tags", response_model=list[TagCategoryOut])
 def list_tags(session: SessionDep):
     tags = repository.list_tags(session)
     return [
@@ -68,4 +353,235 @@ def list_tags(session: SessionDep):
     ]
 
 
-app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+@api.get("/ingredients", response_model=list[IngredientOut])
+def find_ingredients(
+    session: SessionDep,
+    q: str | None = None,
+    id: IdList = [],
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+):
+    """Autocomplete by name or alias (``q``), or look ingredients up by ``id``."""
+    if id:
+        return [IngredientOut.of(i) for i in repository.get_ingredients(session, id)]
+    return [IngredientOut.of(i, alias) for i, alias in repository.search_ingredients(session, q or "", limit=limit)]
+
+
+# --- Catalog: the list tabs ---------------------------------------------------
+# Every write commits and answers with the item as it now stands.
+
+manage = APIRouter(prefix="/manage")
+
+
+def _commit(session: Session, change):
+    """Run ``change()``, commit, and return its result; bad input becomes a 422."""
+    try:
+        result = change()
+        session.flush()
+        session.commit()
+    except repository.NotFound as exc:
+        session.rollback()
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=_integrity_message(exc)) from None
+    return result
+
+
+def _ingredient_out(session: Session, ingredient_id: uuid.UUID) -> IngredientDetailOut:
+    ingredient = repository.get_ingredients(session, [ingredient_id])[0]
+    return IngredientDetailOut.of(ingredient, repository.ingredient_recipe_counts(session))
+
+
+@manage.get("/ingredients", response_model=list[IngredientDetailOut])
+def manage_ingredients(session: SessionDep):
+    counts = repository.ingredient_recipe_counts(session)
+    return [IngredientDetailOut.of(i, counts) for i in repository.list_ingredients(session)]
+
+
+@manage.post("/ingredients", response_model=IngredientDetailOut, status_code=201)
+def create_ingredient(session: SessionDep, body: IngredientIn):
+    def change():
+        ingredient = repository.create_ingredient(session, body.name)
+        # The update checks the parent and sets the aliases.
+        repository.update_ingredient(
+            session,
+            ingredient.id,
+            name=body.name,
+            description=body.description,
+            parent_id=body.parent_id,
+            aliases=body.aliases,
+        )
+        return ingredient.id
+
+    return _ingredient_out(session, _commit(session, change))
+
+
+@manage.patch("/ingredients/{ingredient_id}", response_model=IngredientDetailOut)
+def edit_ingredient(session: SessionDep, ingredient_id: uuid.UUID, body: IngredientIn):
+    _commit(
+        session,
+        lambda: repository.update_ingredient(
+            session,
+            ingredient_id,
+            name=body.name,
+            description=body.description,
+            parent_id=body.parent_id,
+            aliases=body.aliases,
+        ),
+    )
+    return _ingredient_out(session, ingredient_id)
+
+
+@manage.post("/ingredients/merge", response_model=IngredientDetailOut)
+def merge_ingredients(session: SessionDep, body: MergeIn):
+    _commit(session, lambda: repository.merge_ingredients(session, body.keep_id, body.merge_ids))
+    return _ingredient_out(session, body.keep_id)
+
+
+def _unit_out(session: Session, unit) -> UnitDetailOut:
+    count = repository.unit_recipe_counts(session).get(unit.id, 0)
+    return UnitDetailOut(**UnitOut.of(unit).model_dump(), recipe_count=count)
+
+
+@manage.get("/units", response_model=list[UnitDetailOut])
+def manage_units(session: SessionDep):
+    counts = repository.unit_recipe_counts(session)
+    return [
+        UnitDetailOut(**UnitOut.of(u).model_dump(), recipe_count=counts.get(u.id, 0))
+        for u in repository.list_units(session)
+    ]
+
+
+@manage.post("/units", response_model=UnitDetailOut, status_code=201)
+def create_unit(session: SessionDep, body: UnitIn):
+    unit = _commit(session, lambda: repository.create_unit(session, body.name, body.abbreviation, body.unit_type))
+    return _unit_out(session, unit)
+
+
+@manage.patch("/units/{unit_id}", response_model=UnitDetailOut)
+def edit_unit(session: SessionDep, unit_id: uuid.UUID, body: UnitIn):
+    unit = _commit(
+        session,
+        lambda: repository.update_unit(
+            session, unit_id, name=body.name, abbreviation=body.abbreviation, unit_type=body.unit_type
+        ),
+    )
+    return _unit_out(session, unit)
+
+
+def _category(session: Session, name: str):
+    category = repository.get_tag_category(session, name)
+    if category is None:
+        raise HTTPException(status_code=404, detail=f"Tag category {name!r} not found")
+    return category
+
+
+def _tag_out(session: Session, tag) -> TagDetailOut:
+    return TagDetailOut.of_counted(tag, repository.tag_recipe_counts(session))
+
+
+@manage.get("/tags", response_model=list[TagDetailOut])
+def manage_tags(session: SessionDep, category: str):
+    category_id = _category(session, category).id
+    counts = repository.tag_recipe_counts(session)
+    return [TagDetailOut.of_counted(t, counts) for t in repository.list_tags(session) if t.category_id == category_id]
+
+
+@manage.post("/tags", response_model=TagDetailOut, status_code=201)
+def create_tag(session: SessionDep, body: NewTagIn):
+    category = _category(session, body.category)
+
+    def change():
+        tag = repository.create_tag(session, body.name, category.id, description=body.description)
+        if body.parent_id is not None:
+            repository.update_tag(
+                session, tag.id, name=tag.name, description=tag.description, parent_id=body.parent_id
+            )
+        return tag
+
+    return _tag_out(session, _commit(session, change))
+
+
+@manage.patch("/tags/{tag_id}", response_model=TagDetailOut)
+def edit_tag(session: SessionDep, tag_id: uuid.UUID, body: TagIn):
+    tag = _commit(
+        session,
+        lambda: repository.update_tag(
+            session, tag_id, name=body.name, description=body.description, parent_id=body.parent_id
+        ),
+    )
+    return _tag_out(session, tag)
+
+
+api.include_router(manage)
+
+
+def _asset_file(session: Session, asset_id: uuid.UUID):
+    try:
+        asset = repository.get_asset(session, asset_id)
+    except repository.NotFound:
+        raise HTTPException(status_code=404, detail="File not found") from None
+    root = files.asset_dir().resolve()
+    path = (root / asset.object_key).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return asset, path
+
+
+#: Stored files never change (their names are their checksums), so browsers may
+#: keep them; "private": they sit behind the login, so shared caches must not.
+ASSET_CACHE = "private, max-age=2592000"
+
+
+def _not_modified(request: Request, etag: str | None) -> bool:
+    if etag is None:
+        return False
+    wanted = request.headers.get("if-none-match", "")
+    return any(tag.strip().removeprefix("W/") in (etag, "*") for tag in wanted.split(","))
+
+
+@api.get("/assets/{asset_id}")
+def get_asset(request: Request, session: SessionDep, asset_id: uuid.UUID):
+    asset, path = _asset_file(session, asset_id)
+    etag = f'"{asset.checksum}"' if asset.checksum else None
+    headers = {"Cache-Control": ASSET_CACHE, "X-Content-Type-Options": "nosniff"}
+    if etag:
+        headers["ETag"] = etag
+    if _not_modified(request, etag):
+        return Response(status_code=304, headers=headers)
+    media_type = asset.content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    # Only types a browser can't run as a page open in the tab; the rest download.
+    inline = media_type.startswith("image/") and media_type != "image/svg+xml" or media_type == "application/pdf"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=asset.original_filename or path.name,
+        content_disposition_type="inline" if inline else "attachment",
+        headers=headers,
+    )
+
+
+@api.get("/assets/{asset_id}/thumbnail")
+def get_asset_thumbnail(request: Request, session: SessionDep, asset_id: uuid.UUID):
+    """The small WebP copy of a photo (see ``recipes thumbnails``), or the photo
+    itself when no copy has been made."""
+    try:
+        asset = repository.get_asset(session, asset_id)
+    except repository.NotFound:
+        raise HTTPException(status_code=404, detail="File not found") from None
+    thumb = files.thumbnail_path(asset.checksum)
+    if thumb is None:
+        return get_asset(request, session, asset_id)
+    etag = f'"{asset.checksum}-thumb"'
+    headers = {"Cache-Control": ASSET_CACHE, "X-Content-Type-Options": "nosniff", "ETag": etag}
+    if _not_modified(request, etag):
+        return Response(status_code=304, headers=headers)
+    return FileResponse(thumb, media_type="image/webp", headers=headers, content_disposition_type="inline")
+
+
+app.include_router(auth.router)
+app.include_router(api)
+app.mount("/", BuiltFiles(STATIC_DIR), name="static")

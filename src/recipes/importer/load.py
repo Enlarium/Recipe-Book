@@ -73,6 +73,8 @@ class Loader:
             return existing
         stored = files.put(Path(entry.path), sha256=entry.sha256)
         self.report.assets += 1
+        if stored.content_type in files.THUMBNAIL_TYPES:
+            files.make_thumbnail(stored.key, stored.sha256)
         return repo.register_asset(
             self.s,
             stored.key,

@@ -1,6 +1,6 @@
 # Storage Schema (Stage 1)
 
-The authoritative schema is `migrations/versions/`. `src/recipes/storage/models.py` mirrors it, and `alembic check` (also run in the tests) fails if the two drift apart.
+The authoritative schema is `src/recipes/migrations/versions/`. `src/recipes/storage/models.py` mirrors it, and `alembic check` (also run in the tests) fails if the two drift apart.
 
 ## Entities
 
@@ -74,4 +74,15 @@ Deferred checks run at `COMMIT`. To surface them earlier, `repository.check_cons
 - `create_tag`, `tag_recipe`, `tag_descendants`.
 - `register_asset`, `attach_asset`, `list_orphan_assets`.
 
-Search, filtering and random selection are left for Stage 4.
+- `search_recipes` / `count_recipes` take a `SearchCriteria`:
+  - The name query (`query`) splits into words that AND together. Case and accents are ignored on both sides. Each word matches as a substring of the name, or, from four letters on, a name word within one Levenshtein edit (two from eight letters). This uses the `fuzzystrmatch` and `unaccent` extensions, enabled by migration `0004`.
+  - Tags OR within a category and AND across categories. Selecting two seasons finds recipes in either; a season plus a category needs both.
+  - Required ingredients AND together; rejected ingredients exclude a recipe only when used as a default option.
+  - Total-time ranges (`time_ranges`) OR together.
+  - Units (`unit_ids`) OR together.
+- `ingredient_recipe_counts`, `tag_recipe_counts`, `unit_recipe_counts`: the number of active recipes using each item. A parent's count includes its children's recipes, the same rule search uses.
+- `update_ingredient`, `update_tag`, `create_unit`/`update_unit`: edits behind the web interface's list tabs. A parent may not be the item itself or one of its descendants.
+- `merge_ingredients(session, keep_id, merge_ids)`:
+  - Moves every recipe option, child and alias of the merged ingredients to the kept one, and adds the merged names as its aliases.
+  - Then deletes the merged ingredients.
+  - If a recipe line ends up offering the same ingredient twice, only the first (the default) is kept.

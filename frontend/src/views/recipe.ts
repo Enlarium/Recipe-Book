@@ -1,0 +1,492 @@
+// Recipe page (recipe_detail.html): ingredients of one configuration on the
+// left (click one to check it off), name, description and instructions on the
+// right, and a footer with the source files and the configuration selector.
+// #/recipe/<id>?config=<id>
+//
+// Editing: right-click a section or a row to edit it in place (Shift+right-click
+// keeps the browser's menu); click the empty space of a list to add an entry.
+// Every save answers with the whole recipe, and the page re-renders from it.
+
+import { api, HttpError } from "../api";
+import { $, esc, minutes, quantity, stars, tagChips, totalSeconds } from "../dom";
+import { claimEditor, closeEditor, EditError, errorMessage, openEditor, type EditorOptions } from "../editing";
+import { setHeaderInfo } from "../header";
+import { icon } from "../icons";
+import { loadTags, loadUnits } from "../lookups";
+import { createPopover } from "../popover";
+import { recipeHash, replaceHash } from "../router";
+import { canView, openViewer } from "../viewer";
+import type { Configuration, IngredientLine, IngredientOption, RecipeDetail, Source } from "../types";
+import * as edit from "./recipe-edit";
+
+function optionName(o: IngredientOption): string {
+  return o.preparation ? `${o.ingredient}, ${o.preparation}` : o.ingredient;
+}
+
+function ingredientRow(line: IngredientLine, index: number, checked: boolean): string {
+  const name = optionName(line);
+  const notes = [line.notes, line.line_notes].filter(Boolean).join(" · ");
+  const subs = line.substitutions.map((s) => {
+    const amount = [quantity(s.quantity), s.unit].filter(Boolean).join(" ");
+    return `or ${optionName(s)}${amount ? ` (${amount})` : ""}${s.notes ? `: ${s.notes}` : ""}`;
+  });
+  return `<li data-edit="line" data-index="${index}"><button type="button" class="ingredient" aria-pressed="${checked}">
+    <span class="ing-text">
+      <span class="ing-name">${esc(name)}</span>
+      ${notes ? `<span class="ing-note">${esc(notes)}</span>` : ""}
+      ${subs.map((s) => `<span class="ing-note">${esc(s)}</span>`).join("")}
+    </span>
+    <span class="ing-amount">
+      <span class="ing-qty">${esc(quantity(line.quantity))}</span>
+      <span class="ing-unit">${esc(line.unit ?? "")}</span>
+    </span>
+  </button></li>`;
+}
+
+function servingsText(c: Configuration | undefined): string | null {
+  return c?.servings != null ? `Serves ${quantity(c.servings)}` : null;
+}
+
+function configLabel(c: Configuration): string {
+  if (c.servings == null) return c.name;
+  const servings = `${quantity(c.servings)} servings`;
+  // Imported configurations are often already named after their servings.
+  return c.name.toLowerCase().includes(servings) ? c.name : `${c.name} · ${servings}`;
+}
+
+function sourceLink(s: Source): string {
+  const label = s.filename || s.description || s.source_type || "Source file";
+  const detail = [s.source_type, s.filename ? s.description : null].filter(Boolean).join(": ");
+  return `<a class="menu-item" href="${esc(s.url)}" target="_blank" rel="noopener" data-source="${esc(s.id)}">
+    ${icon("description")}<span><span class="menu-label">${esc(label)}</span>${
+      detail ? `<span class="menu-detail">${esc(detail)}</span>` : ""}</span>
+  </a>`;
+}
+
+function pickConfiguration(r: RecipeDetail, wanted: string | null | undefined): Configuration | undefined {
+  return (
+    r.configurations.find((c) => c.id === wanted) ??
+    r.configurations.find((c) => c.is_default) ??
+    r.configurations[0]
+  );
+}
+
+function listAdd(text: string): string {
+  return `<li class="list-add">${icon("add")}<span>${esc(text)}</span></li>`;
+}
+
+function instructionList(steps: string[]): string {
+  return `<ol class="instructions" data-list="steps">${steps
+    .map((s, i) => `<li class="editable" data-edit="step" data-index="${i}"><h3 class="step-number">Step ${i + 1}</h3><p>${esc(s)}</p></li>`)
+    .join("")}${listAdd(steps.length ? "Add a step" : "No instructions recorded. Click to add a step.")}</ol>`;
+}
+
+const EDIT_HINT = "Right-click to edit";
+
+export function mountRecipe(root: HTMLElement, id: string, params: URLSearchParams): () => void {
+  const ac = new AbortController();
+  const signal = ac.signal;
+  root.innerHTML = `<div class="recipe-page loading"><p class="muted center">Loading…</p></div>`;
+
+  let r: RecipeDetail;
+  let config: Configuration | undefined;
+  /** Checked-off ingredient rows, per configuration. */
+  const checked = new Map<string, Set<number>>();
+  const pop = createPopover(root, signal);
+  const pill = $("#header-info");
+
+  api.recipe(id).then(
+    (recipe) => {
+      if (signal.aborted) return;
+      r = recipe;
+      config = pickConfiguration(r, params.get("config"));
+      render();
+      wire();
+    },
+    (err) => {
+      if (signal.aborted) return;
+      const msg = err instanceof HttpError && err.status === 404
+        ? "This recipe doesn't exist."
+        : `Could not load the recipe: ${(err as Error).message}`;
+      root.innerHTML = `<div class="recipe-page"><p class="error center">${esc(msg)}</p></div>`;
+    },
+  );
+
+  function showHeader() {
+    const breakdown = [
+      ["Prep", r.preparation_time_seconds],
+      ["Cook", r.cooking_time_seconds],
+      ["Rest", r.resting_time_seconds],
+    ]
+      .filter(([, s]) => s != null)
+      .map(([label, s]) => `${label} ${minutes(s as number)}`)
+      .join(" · ");
+    const text = [stars(r.rating), minutes(totalSeconds(r)), servingsText(config)].filter(Boolean).join(" · ");
+    setHeaderInfo({
+      text: text || "No rating or times",
+      icon: "schedule",
+      tone: "accent",
+      title: [breakdown, `${EDIT_HINT} the rating and times`].filter(Boolean).join("\n"),
+    });
+  }
+
+  function showConfigRows() {
+    const list = $(".ingredient-list", root);
+    const done = config ? checked.get(config.id) : undefined;
+    list.innerHTML = (config?.ingredients ?? []).map((line, i) => ingredientRow(line, i, done?.has(i) ?? false)).join("")
+      + listAdd(!config ? "No configuration yet. Click to add one."
+        : config.ingredients.length ? "Add an ingredient" : "No ingredients recorded. Click to add one.");
+    const desc = $(".config-desc", root);
+    desc.textContent = config?.description ?? "";
+    desc.hidden = !config?.description;
+    $(".config-name", root).textContent = config ? configLabel(config) : "No configuration";
+    showHeader();
+  }
+
+  function render() {
+    closeEditor(false);
+    pop.close();
+    document.title = `${r.name} · Recipe Book`;
+    const scroll = [".ingredients-pane", ".recipe-body"].map((s) => root.querySelector(s)?.scrollTop ?? 0);
+    root.innerHTML = `
+      <div class="recipe-page">
+        <aside class="ingredients-pane" aria-label="Ingredients">
+          <div class="pane-heading">
+            <h2>Ingredients</h2>
+            <span class="hint">Click to check off<br>Right-click to edit</span>
+          </div>
+          <ul class="ingredient-list" data-list="lines"></ul>
+        </aside>
+        <article class="recipe-main">
+          <header class="recipe-header editable" data-edit="header" title="${EDIT_HINT}">
+            <h1 class="recipe-name">${esc(r.name)}</h1>
+            ${r.description ? `<p class="recipe-desc">${esc(r.description)}</p>` : ""}
+          </header>
+          <div class="recipe-body">
+            <section class="recipe-section" aria-label="Instructions">
+              <h2 class="section-title">Instructions</h2>
+              <p class="config-desc" hidden></p>
+              ${instructionList(r.instructions)}
+            </section>
+            <section class="recipe-section editable" data-edit="notes" title="${EDIT_HINT}">
+              <h2 class="section-title">Notes</h2>
+              ${r.notes ? `<p class="recipe-notes">${esc(r.notes)}</p>` : `<p class="muted">No notes. ${EDIT_HINT}.</p>`}
+            </section>
+            <div class="recipe-tags editable" data-edit="tags" title="${EDIT_HINT}">
+              ${r.tags.length ? tagChips(r.tags) : `<span class="muted">No tags. ${EDIT_HINT}.</span>`}
+            </div>
+          </div>
+          <footer class="recipe-footer">
+            <button type="button" class="button sources-button" aria-haspopup="true" ${r.sources.length ? "" : "disabled"}>
+              ${icon("menu_book", "icon-secondary")}<span>${r.sources.length ? `Source List (${r.sources.length})` : "No source files"}</span>
+            </button>
+            <button type="button" class="button config-button" aria-haspopup="true" data-edit="config"
+                 title="Choose a configuration · ${EDIT_HINT}">
+              ${icon("tune", "icon-tertiary")}<span class="config-name"></span>
+            </button>
+          </footer>
+        </article>
+      </div>`;
+    root.append(pop.el);
+    showConfigRows();
+    [".ingredients-pane", ".recipe-body"].forEach((s, i) => (root.querySelector(s)!.scrollTop = scroll[i]));
+  }
+
+  /** Show the recipe a save answered with; `configId` picks the configuration to show. */
+  function apply(next: RecipeDetail, configId: string | null = config?.id ?? null) {
+    r = next;
+    config = pickConfiguration(r, configId);
+    const p = new URLSearchParams(params);
+    if (config) p.set("config", config.id);
+    else p.delete("config");
+    replaceHash(recipeHash(r.id, p));
+    render();
+  }
+
+  function selectConfig(configId: string) {
+    config = r.configurations.find((c) => c.id === configId) ?? config;
+    const p = new URLSearchParams(params);
+    if (config) p.set("config", config.id);
+    replaceHash(recipeHash(r.id, p));
+    pop.close();
+    closeEditor();
+    showConfigRows();
+  }
+
+  // --- Editors ---------------------------------------------------------------------------
+
+  /** A panel floating next to `anchor`, for editors of things that live in a bar. */
+  function floating(anchor: HTMLElement, placement: "below" | "above", options: Omit<EditorOptions, "host" | "created">) {
+    if (!claimEditor()) return;
+    pop.close();
+    const host = document.createElement("div");
+    host.className = "editor-float";
+    root.append(host);
+    if (!openEditor({ ...options, host, created: true })) return;
+    const a = anchor.getBoundingClientRect();
+    const margin = 12;
+    host.style.left = `${Math.max(margin, Math.min(a.left, window.innerWidth - host.offsetWidth - margin))}px`;
+    if (placement === "below") {
+      host.style.top = `${a.bottom + 6}px`;
+      host.style.maxHeight = `${window.innerHeight - a.bottom - 6 - margin}px`;
+    } else {
+      host.style.bottom = `${window.innerHeight - a.top + 6}px`;
+      host.style.maxHeight = `${a.top - 6 - margin}px`;
+    }
+  }
+
+  function editHeader(host: HTMLElement) {
+    openEditor({
+      host,
+      fields: edit.headerFields(r),
+      save: async (form) => apply(await api.patchRecipe(r.id, edit.readHeader(form))),
+    });
+  }
+
+  function editNotes(host: HTMLElement) {
+    openEditor({
+      host,
+      fields: edit.notesFields(r),
+      save: async (form) => apply(await api.patchRecipe(r.id, edit.readNotes(form))),
+    });
+  }
+
+  async function editTags(host: HTMLElement) {
+    if (!claimEditor()) return;
+    let categories;
+    try {
+      categories = await loadTags();
+    } catch (err) {
+      return alert(errorMessage(err));
+    }
+    if (signal.aborted || !host.isConnected) return;
+    openEditor({
+      host,
+      title: "Tags",
+      fields: edit.tagFields(categories, r),
+      save: async (form) => apply(await api.patchRecipe(r.id, edit.readTags(form))),
+    });
+  }
+
+  function editMeta() {
+    floating(pill, "below", {
+      title: "Rating and times",
+      fields: edit.metaFields(r),
+      save: async (form) => apply(await api.patchRecipe(r.id, edit.readMeta(form))),
+    });
+  }
+
+  /** Edit step `index`, or a new step when `index` is null. */
+  function editStep(host: HTMLElement, index: number | null) {
+    const created = index === null;
+    openEditor({
+      host,
+      created,
+      fields: edit.stepFields(created ? "" : r.instructions[index], (index ?? r.instructions.length) + 1),
+      extraActions: edit.moveButtons,
+      setup: (form, s) => edit.setupMove(form, host, s),
+      save: async (form) => {
+        const step = edit.readStep(form);
+        const steps = [...r.instructions];
+        if (index !== null) steps.splice(index, 1);
+        steps.splice(edit.rowsOf(host.parentElement!).indexOf(host), 0, step);
+        apply(await api.putInstructions(r.id, steps));
+      },
+      remove: created ? undefined : {
+        label: "Delete step",
+        run: async () => apply(await api.putInstructions(r.id, r.instructions.filter((_, i) => i !== index))),
+      },
+    });
+  }
+
+  function addStep() {
+    if (!claimEditor()) return;
+    const list = $(".instructions", root);
+    const host = document.createElement("li");
+    host.className = "editable";
+    list.querySelector(".list-add")!.before(host);
+    editStep(host, null);
+  }
+
+  /** Edit ingredient line `index` of the shown configuration, or a new line when null. */
+  async function editLine(host: HTMLElement, index: number | null) {
+    const c = config;
+    if (!c) return;
+    const created = index === null;
+    if (!claimEditor()) {
+      if (created) host.remove();
+      return;
+    }
+    let units;
+    try {
+      units = await loadUnits();
+    } catch (err) {
+      if (created) host.remove();
+      return alert(errorMessage(err));
+    }
+    if (signal.aborted || !host.isConnected || config !== c) return;
+    const lines = c.ingredients.map(edit.lineInput);
+    const save = async (replacement: typeof lines) => {
+      const next = await api.putConfiguration(r.id, c.id, { ...edit.configurationInput(c), ingredients: replacement });
+      checked.delete(c.id); // the row numbers have changed
+      apply(next, c.id);
+    };
+    openEditor({
+      host,
+      created,
+      fields: edit.lineFields(created ? null : c.ingredients[index], units),
+      extraActions: edit.moveButtons,
+      setup: (form, s) => {
+        edit.setupLine(form, units, s);
+        edit.setupMove(form, host, s);
+      },
+      save: async (form) => {
+        const line = edit.readLine(form);
+        const next = [...lines];
+        if (index !== null) next.splice(index, 1);
+        next.splice(edit.rowsOf(host.parentElement!).indexOf(host), 0, line);
+        await save(next);
+      },
+      remove: created ? undefined : {
+        label: "Delete",
+        run: () => save(lines.filter((_, i) => i !== index)),
+      },
+    });
+  }
+
+  function addLine() {
+    if (!config) return addConfig();
+    if (!claimEditor()) return;
+    const host = document.createElement("li");
+    $(".ingredient-list", root).querySelector(".list-add")!.before(host);
+    void editLine(host, null);
+  }
+
+  function editConfig(configId: string | undefined) {
+    const c = r.configurations.find((x) => x.id === configId);
+    if (!c) return addConfig();
+    const only = r.configurations.length < 2;
+    floating($(".config-button", root), "above", {
+      title: "Configuration",
+      fields: edit.configFields(c),
+      save: async (form) => apply(await api.putConfiguration(r.id, c.id, edit.readConfig(form)), c.id),
+      remove: {
+        label: "Delete",
+        confirm: `Delete the configuration “${c.name}” and its ingredient list?`,
+        run: async () => {
+          if (only) throw new EditError("A recipe needs at least one configuration");
+          apply(await api.deleteConfiguration(r.id, c.id), c.id === config?.id ? null : config?.id);
+        },
+      },
+    });
+  }
+
+  function addConfig() {
+    const current = config;
+    floating($(".config-button", root), "above", {
+      title: "New configuration",
+      fields: edit.newConfigFields(current),
+      save: async (form) => {
+        const before = new Set(r.configurations.map((c) => c.id));
+        const next = await api.addConfiguration(r.id, edit.readNewConfig(form, current));
+        apply(next, next.configurations.find((c) => !before.has(c.id))?.id ?? null);
+      },
+    });
+  }
+
+  function configMenu() {
+    pop.toggle($(".config-button", root), `
+      <div class="popover-title">Configuration</div>
+      <div class="menu" role="radiogroup" data-list="configs">${r.configurations.map((c) => `
+        <label class="check" data-edit="config" data-id="${esc(c.id)}" title="${EDIT_HINT}">
+          <input type="radio" name="config" value="${esc(c.id)}" ${c.id === config?.id ? "checked" : ""}>
+          <span><span class="menu-label">${esc(configLabel(c))}${c.is_default ? ` <span class="muted">(default)</span>` : ""}</span>${
+            c.description ? `<span class="menu-detail">${esc(c.description)}</span>` : ""}</span>
+        </label>`).join("")}
+        <div class="menu-item list-add">${icon("add")}<span>New configuration…</span></div>
+      </div>`, "above");
+  }
+
+  // --- Events (delegated, so they survive re-renders) -------------------------------------------
+
+  function wire() {
+    const opts = { signal };
+
+    root.addEventListener("contextmenu", (e) => {
+      const target = e.target as HTMLElement;
+      if (e.shiftKey || target.closest(".editor")) return;
+      const el = target.closest<HTMLElement>("[data-edit]");
+      if (!el) return;
+      e.preventDefault();
+      const index = Number(el.dataset.index);
+      switch (el.dataset.edit) {
+        case "header": return editHeader(el);
+        case "notes": return editNotes(el);
+        case "tags": return void editTags(el);
+        case "step": return editStep(el, index);
+        case "line": return void editLine(el, index);
+        case "config": return editConfig(el.dataset.id ?? config?.id);
+      }
+    }, opts);
+
+    pill.addEventListener("contextmenu", (e) => {
+      if (e.shiftKey) return;
+      e.preventDefault();
+      editMeta();
+    }, opts);
+
+    root.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement;
+      if (target.closest(".editor")) return;
+      const list = target.closest(".list-add")?.closest<HTMLElement>("[data-list]")
+        ?? (target.matches("[data-list]") ? target : null);
+      if (list) {
+        e.preventDefault();
+        if (list.dataset.list === "steps") return addStep();
+        if (list.dataset.list === "lines") return addLine();
+        if (list.dataset.list === "configs") return addConfig();
+      }
+      const row = target.closest<HTMLButtonElement>(".ingredient");
+      if (row && config) {
+        const pressed = row.getAttribute("aria-pressed") !== "true";
+        row.setAttribute("aria-pressed", String(pressed));
+        const index = Number(row.closest<HTMLElement>("li")!.dataset.index);
+        const done = checked.get(config.id) ?? new Set<number>();
+        if (pressed) done.add(index);
+        else done.delete(index);
+        checked.set(config.id, done);
+        return;
+      }
+      if (target.closest(".sources-button")) {
+        pop.toggle(target.closest<HTMLElement>(".sources-button")!, `
+          <div class="popover-title">Source files</div>
+          <div class="menu">${r.sources.map(sourceLink).join("")}</div>`, "above");
+      } else if (target.closest(".config-button")) {
+        configMenu();
+      }
+    }, opts);
+
+    // A plain click on a source file opens it in the viewer; Ctrl/⌘/middle click still opens a tab.
+    pop.el.addEventListener("click", (e) => {
+      const link = (e.target as HTMLElement).closest<HTMLElement>("[data-source]");
+      if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      const source = r.sources.find((s) => s.id === link.dataset.source);
+      if (!source || !canView(source)) return;
+      e.preventDefault();
+      pop.close();
+      openViewer(source);
+    }, opts);
+
+    pop.el.addEventListener("change", (e) => {
+      const input = e.target as HTMLInputElement;
+      if (input.name === "config") selectConfig(input.value);
+    }, opts);
+  }
+
+  return () => {
+    ac.abort();
+    closeEditor(false);
+    document.title = "Recipe Book";
+    setHeaderInfo(null);
+  };
+}

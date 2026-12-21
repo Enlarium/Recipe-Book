@@ -1,3 +1,5 @@
-from .cli import main
+import sys
 
-main()
+from recipes.cli import main
+
+raise SystemExit(main(["import", *sys.argv[1:]]))

@@ -15,33 +15,6 @@ from recipes.storage import files, repository as repo
 from recipes.storage.repository import ConfigurationSpec, OptionSpec, PositionSpec, RecipeSpec
 
 
-@pytest.fixture
-def make_db(database_url):
-    """Create empty databases next to the test database; drop them afterwards."""
-    base = make_url(database_url)
-    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    engines = []
-
-    def make(suffix, revision=None):
-        name = f"{base.database}_{suffix}"
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-            conn.execute(text(f'CREATE DATABASE "{name}"'))
-        eng = create_engine(base.set(database=name))
-        engines.append((name, eng))
-        if revision:
-            with eng.begin() as conn:
-                command.upgrade(backup.alembic_config(conn), revision)
-        return eng
-
-    yield make
-    for name, eng in engines:
-        eng.dispose()
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-    admin.dispose()
-
-
 def _store(tmp_path, name, content):
     src = tmp_path / name
     src.write_bytes(content)
@@ -97,9 +70,9 @@ def _dump(eng):
 
 
 @pytest.fixture
-def assets(tmp_path, monkeypatch):
+def assets(tmp_path, set_config):
     root = tmp_path / "assets"
-    monkeypatch.setenv("ASSET_DIR", str(root))
+    set_config(storage={"asset_dir": root})
     return root
 
 
@@ -109,7 +82,7 @@ def test_round_trip(make_db, assets, tmp_path):
     archive = tmp_path / "backup.zip"
 
     manifest = backup.create_backup(src, archive)
-    assert manifest["schema_revision"] == "0003"
+    assert manifest["schema_revision"] == "0004"
     assert manifest["tables"]["recipe"]["rows"] == 1
     assert len(manifest["files"]) == 2
     assert backup.verify_backup(archive) == manifest
@@ -117,7 +90,7 @@ def test_round_trip(make_db, assets, tmp_path):
     restored_assets = tmp_path / "restored-assets"
     dst = make_db("backup_dst")  # no schema at all
     result = backup.restore_backup(dst, archive, asset_root=restored_assets)
-    assert result["upgraded_to"] == "0003"
+    assert result["upgraded_to"] == "0004"
     assert result["files_written"] == 2
 
     assert _dump(dst) == _dump(src)
@@ -161,7 +134,7 @@ def test_restore_upgrades_an_older_backup(make_db, assets, tmp_path):
 
     dst = make_db("backup_dst", "head")
     result = backup.restore_backup(dst, archive, replace=True)
-    assert (result["schema_revision"], result["upgraded_to"]) == ("0002", "0003")
+    assert (result["schema_revision"], result["upgraded_to"]) == ("0002", "0004")
     with dst.connect() as conn:
         assert conn.scalar(text("SELECT name FROM recipe")) == "Toast"
         assert conn.scalar(text("SELECT count(*) FROM unit WHERE name = 'jar'")) == 1  # added by 0003

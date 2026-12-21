@@ -1,0 +1,21 @@
+# The database with packaging/postgresql-lowmem.conf and the memory and CPU of a
+# small machine, to check that the settings hold:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.lowmem.yml up -d
+#
+# Add `-p recipes-lowmem` to try it on a fresh, empty database instead of yours.
+services:
+  db:
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - hba_file=/var/lib/postgresql/data/pg_hba.conf
+      - -c
+      - ident_file=/var/lib/postgresql/data/pg_ident.conf
+    volumes:
+      - ./packaging/postgresql-lowmem-docker.conf:/etc/postgresql/postgresql.conf:ro
+      - ./packaging/postgresql-lowmem.conf:/etc/postgresql/lowmem.conf:ro
+    mem_limit: 200m
+    cpus: 0.125

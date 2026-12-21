@@ -1,6 +1,6 @@
 """On-disk state of an import: the manifest, extracted files, drafts and caches.
 
-Layout under ``IMPORT_DIR`` (default ``./import``)::
+Layout under ``importer.workspace_dir`` (default ``import/`` next to the config file)::
 
     manifest.jsonl        one ManifestEntry per file, keyed by sha256
     inbox/<batch>/        files unpacked from zip archives
@@ -78,7 +78,11 @@ def _atomic_write(path: Path, text: str) -> None:
 
 class Workspace:
     def __init__(self, root: Path | str | None = None):
-        self.root = Path(root or os.environ.get("IMPORT_DIR", "import")).resolve()
+        if root is None:
+            from recipes import config
+
+            root = config.get().importer.workspace_dir
+        self.root = Path(root).resolve()
         self.manifest_path = self.root / "manifest.jsonl"
         self.inbox = self.root / "inbox"
         self.extractions = self.root / "extractions"

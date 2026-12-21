@@ -1,0 +1,20 @@
+{
+  "name": "recipes-frontend",
+  "private": true,
+  "type": "module",
+  "description": "Recipe Book web interface, bundled into src/recipes/api/static/build/",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node test/run.mjs"
+  },
+  "devDependencies": {
+    "@fontsource/gelasio": "^5.3.1",
+    "@fontsource/pt-sans": "^5.3.1",
+    "@fontsource/source-code-pro": "^5.3.2",
+    "@material-symbols/svg-400": "^0.51.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

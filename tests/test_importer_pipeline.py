@@ -280,8 +280,8 @@ def test_pipeline_with_fake_claude(tmp_path, batch):
 # --- loading ----------------------------------------------------------------------------------
 
 
-def test_loader_is_idempotent(session, tmp_path, batch, monkeypatch):
-    monkeypatch.setenv("ASSET_DIR", str(tmp_path / "assets"))
+def test_loader_is_idempotent(session, tmp_path, batch, set_config):
+    set_config(storage={"asset_dir": tmp_path / "assets"})
     ws = Workspace(tmp_path / "import")
     rules = load_rules(ROOT / "import_rules.toml")
     scan(batch, ws, rules)

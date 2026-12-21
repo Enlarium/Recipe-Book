@@ -1,13 +1,13 @@
-"""Command line: ``uv run python -m recipes.importer <command>``.
+"""Command line: ``recipes import <command>``.
 
 Typical use::
 
-    python -m recipes.importer run recipes/Recipes.zip   # scan, triage, extract, draft
-    python -m recipes.importer status
-    python -m recipes.importer review list --status review
-    python -m recipes.importer review show chili
-    python -m recipes.importer review approve chili
-    python -m recipes.importer load
+    recipes import run recipes/Recipes.zip   # scan, triage, extract, draft
+    recipes import status
+    recipes import review list --status review
+    recipes import review show chili
+    recipes import review approve chili
+    recipes import load
 
 Re-running any step is safe: files are tracked by checksum, Claude responses
 are cached, and drafts that were approved, rejected or loaded are left alone.
@@ -16,7 +16,6 @@ are cached, and drafts that were approved, rejected or loaded are left alone.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -32,9 +31,12 @@ PRICES = {"input_tokens": 4.0, "output_tokens": 20.0, "cache_read_input_tokens":
 
 
 def _session_factory(required: bool):
-    if not os.environ.get("DATABASE_URL"):
+    from recipes import config
+
+    settings = config.get()
+    if not settings.database.url:
         if required:
-            sys.exit("DATABASE_URL is not set")
+            sys.exit(f"database.url is not set in {settings.path or 'the config file'}")
         return None
     from recipes.storage import make_session_factory
 
@@ -288,12 +290,11 @@ def cmd_load(args, ws, rules):
     )
 
 
-def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="python -m recipes.importer", description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--workspace", help="import directory (default $IMPORT_DIR or ./import)")
-    ap.add_argument("--rules", help="rules file (default $IMPORT_RULES or ./import_rules.toml)")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+def add_arguments(ap: argparse.ArgumentParser) -> None:
+    """Add the importer's options and subcommands to ``ap`` (``recipes import``)."""
+    ap.add_argument("--workspace", help="import directory (default: importer.workspace_dir)")
+    ap.add_argument("--rules", help="rules file (default: importer.rules)")
+    sub = ap.add_subparsers(dest="import_command", required=True, metavar="COMMAND")
 
     def add_db(p):
         p.add_argument("--no-db", action="store_true", help="don't consult the database")
@@ -345,10 +346,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-manual-assets", action="store_true",
                    help="don't register the originals of manual drafts as unattached assets")
 
-    args = ap.parse_args(argv)
+
+def run(args: argparse.Namespace) -> int:
     ws = Workspace(args.workspace)
     rules = load_rules(args.rules)
     {
         "scan": cmd_scan, "triage": cmd_triage, "extract": cmd_extract, "run": cmd_run,
         "assemble": cmd_assemble, "status": cmd_status, "review": cmd_review, "load": cmd_load,
-    }[args.cmd](args, ws, rules)
+    }[args.import_command](args, ws, rules)
+    return 0

@@ -1,0 +1,39 @@
+# Example systemd unit for recipes-server.
+#
+#   sudo useradd --system --home /var/lib/recipes --create-home recipes
+#   sudo install -m 755 dist/amd64/recipes /usr/local/bin/
+#   sudo cp -r dist/amd64/recipes-server /opt/      # a folder: the executable and its libraries
+#   sudo ln -sf /opt/recipes-server/recipes-server /usr/local/bin/recipes-server
+#   sudo install -d -o recipes -m 750 /etc/recipes
+#   sudo -u recipes recipes config init /etc/recipes/recipes.toml
+#   # edit /etc/recipes/recipes.toml: database.url, server.host, and asset_dir /
+#   # workspace_dir under /var/lib/recipes
+#   sudo cp packaging/recipes-server.service /etc/systemd/system/
+#   sudo systemctl enable --now recipes-server
+[Unit]
+Description=Recipe Book web server
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+# On a small machine (e.g. OCI E2.1.Micro, 1 GB) the server settles at about
+# 110-130 MB. The limits below keep a fault in it from starving PostgreSQL:
+# past MemoryHigh the kernel reclaims its memory harder, at MemoryMax it is
+# killed and restarted. See docs/small-machines.md.
+
+[Service]
+User=recipes
+Group=recipes
+WorkingDirectory=/var/lib/recipes
+ExecStart=/opt/recipes-server/recipes-server --config /etc/recipes/recipes.toml
+Restart=on-failure
+RestartSec=5
+MemoryHigh=200M
+MemoryMax=256M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/recipes
+
+[Install]
+WantedBy=multi-user.target

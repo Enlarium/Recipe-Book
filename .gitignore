@@ -5,12 +5,14 @@
 
 # Project files
 !/.gitignore
-!/.env.example
+!/recipes.example.toml
+!/.dockerignore
 !/README.md
 !/pyproject.toml
 !/uv.lock
 !/alembic.ini
 !/docker-compose.yml
+!/docker-compose.lowmem.yml
 !/import_rules.toml
 
 # Source directories
@@ -19,18 +21,14 @@
 !/tests/
 !/scripts/
 !/docs/
+!/frontend/
+!/packaging/
 
 # Never tracked, even inside whitelisted directories
 __pycache__/
+node_modules/
+.test-build/
+/src/recipes/api/static/build/
 *.py[cod]
 .env
 .env.*
-!.env.example
-
-# Deliberately NOT whitelisted (personal data / generated state):
-#   recipes/      source recipe files
-#   import/       importer state ($IMPORT_DIR)
-#   assets/       stored originals ($ASSET_DIR)
-#   backup/       unpacked backup (its own git repo)
-#   *.zip         backup archives
-#   .venv/ .pytest_cache/

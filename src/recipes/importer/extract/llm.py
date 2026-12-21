@@ -13,7 +13,6 @@ import base64
 import hashlib
 import io
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -30,7 +29,6 @@ from ..draft import (
 )
 from ..normalize import CANONICAL_UNITS, canonical_unit, to_decimal
 
-MODEL = os.environ.get("IMPORT_MODEL", "claude-opus-5-5")
 PROMPT_VERSION = "1"
 MAX_IMAGE_EDGE = 2000
 
@@ -210,7 +208,15 @@ def _prompt(
 
 
 class ClaudeExtractor:
-    def __init__(self, cache_get, cache_put, client=None):
+    def __init__(self, cache_get, cache_put, client=None, *, model: str | None = None, api_key: str | None = None):
+        if model is None or api_key is None:
+            from recipes import config
+
+            settings = config.get()
+            model = model or settings.importer.model
+            api_key = settings.anthropic.api_key if api_key is None else api_key
+        self.model = model
+        self._api_key = api_key or None
         self._client = client
         self.cache_get = cache_get
         self.cache_put = cache_put
@@ -220,7 +226,9 @@ class ClaudeExtractor:
         if self._client is None:
             import anthropic
 
-            self._client = anthropic.Anthropic(max_retries=4, timeout=900)
+            # Without an api_key the SDK falls back to `ant auth login` credentials.
+            kwargs = {"api_key": self._api_key} if self._api_key else {}
+            self._client = anthropic.Anthropic(max_retries=4, timeout=900, **kwargs)
         return self._client
 
     def extract(
@@ -243,7 +251,7 @@ class ClaudeExtractor:
             problems=problems or [],
         )
         key = hashlib.sha256(
-            json.dumps([PROMPT_VERSION, MODEL, effort, sha256s, text], sort_keys=True).encode()
+            json.dumps([PROMPT_VERSION, self.model, effort, sha256s, text], sort_keys=True).encode()
         ).hexdigest()
         cached = self.cache_get(key)
         if cached is not None:
@@ -253,7 +261,7 @@ class ClaudeExtractor:
         # Streaming: long multi-recipe answers need a large max_tokens, which
         # the SDK only allows on streamed requests.
         with self.client.beta.messages.stream(
-            model=MODEL,
+            model=self.model,
             max_tokens=32000,
             system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
             messages=[{"role": "user", "content": content_blocks(sources) + [{"type": "text", "text": text}]}],

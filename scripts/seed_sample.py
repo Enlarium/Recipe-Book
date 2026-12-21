@@ -3,7 +3,7 @@
 Dev only. Safe to run repeatedly: ingredients, tags and recipes that already
 exist (by name) are reused or skipped.
 
-    uv run python scripts/seed_sample.py
+    uv run python scripts/seed_sample.py [--config recipes.toml]
 """
 
 from sqlalchemy import func, select
@@ -267,4 +267,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    import argparse
+
+    from recipes import config
+
+    ap = argparse.ArgumentParser(description="Insert sample recipes (dev only).")
+    ap.add_argument("--config", "-c", metavar="PATH", help="config file (default: ./recipes.toml, ...)")
+    config.configure(config.load(ap.parse_args().config))
     main()

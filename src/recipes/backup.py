@@ -1,14 +1,14 @@
 """Back up and restore the recipe store: every database row plus the stored files.
 
-    uv run python -m recipes.backup create [recipes-backup.zip]
-    uv run python -m recipes.backup info recipes-backup.zip [--verify]
-    uv run python -m recipes.backup restore recipes-backup.zip [--replace]
+    recipes backup create [recipes-backup.zip]
+    recipes backup info recipes-backup.zip [--verify]
+    recipes backup restore recipes-backup.zip [--replace]
 
 The archive is a plain zip file:
 
     manifest.json          format, schema revision, tables and columns, row counts, file checksums
     data/<table>.jsonl     one JSON object per row
-    files/<object key>     every file named by recipe_asset.object_key (copied from $ASSET_DIR)
+    files/<object key>     every file named by recipe_asset.object_key (copied from storage.asset_dir)
 
 It does not need pg_dump and does not depend on the PostgreSQL version. Rows are
 read by reflecting the live schema, so the archive records the migration revision
@@ -34,7 +34,6 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 
 from alembic import command
-from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, Engine, MetaData, Table, bindparam, select, text
@@ -42,11 +41,11 @@ from sqlalchemy.sql.ddl import sort_tables_and_constraints
 
 from recipes.storage import files
 from recipes.storage.db import make_engine
+from recipes.storage.migrate import alembic_config
 from recipes.storage.models import RecipeAsset
 
 FORMAT = "recipes-backup"
 FORMAT_VERSION = 1
-ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 SKIP_TABLES = {"alembic_version"}
 BATCH = 1000
 
@@ -128,7 +127,7 @@ def create_backup(
                 conn.execute(text("SET TRANSACTION READ ONLY"))
                 revision = MigrationContext.configure(conn).get_current_revision()
                 if revision is None:
-                    raise BackupError("The database has no schema (run `alembic upgrade head`)")
+                    raise BackupError("The database has no schema (run `recipes migrate`)")
                 manifest |= {
                     "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     "schema_revision": revision,
@@ -211,13 +210,7 @@ def verify_backup(path: Path) -> dict:
 # --- restore --------------------------------------------------------------------------
 
 
-def alembic_config(connection: Connection | None = None) -> Config:
-    cfg = Config(str(ALEMBIC_INI))
-    cfg.attributes["connection"] = connection
-    return cfg
-
-
-def _migrate_to(conn: Connection, cfg: Config, target: str) -> None:
+def _migrate_to(conn: Connection, cfg, target: str) -> None:
     script = ScriptDirectory.from_config(cfg)
     try:
         script.get_revision(target)
@@ -401,10 +394,9 @@ def _summary(manifest: dict) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="python -m recipes.backup", description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
+def add_arguments(ap: argparse.ArgumentParser) -> None:
+    """Add the backup subcommands to ``ap`` (``recipes backup``)."""
+    sub = ap.add_subparsers(dest="backup_command", required=True, metavar="COMMAND")
     p = sub.add_parser("create", help="write the database and its files to a zip archive")
     p.add_argument("path", nargs="?", help="default: recipes-backup-<UTC timestamp>.zip")
     p.add_argument("--allow-missing-files", action="store_true",
@@ -412,17 +404,18 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("info", help="show what an archive contains")
     p.add_argument("path")
     p.add_argument("--verify", action="store_true", help="also check every checksum and row count")
-    p = sub.add_parser("restore", help="load an archive into $DATABASE_URL and $ASSET_DIR")
+    p = sub.add_parser("restore", help="load an archive into database.url and storage.asset_dir")
     p.add_argument("path")
     p.add_argument("--replace", action="store_true", help="replace everything already in the database")
-    args = ap.parse_args(argv)
 
+
+def run(args: argparse.Namespace) -> int:
     try:
-        if args.cmd == "create":
+        if args.backup_command == "create":
             path = Path(args.path or f"recipes-backup-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.zip")
             manifest = create_backup(make_engine(), path, allow_missing_files=args.allow_missing_files)
             print(f"wrote {path} ({path.stat().st_size / 1e6:.1f} MB)\n{_summary(manifest)}")
-        elif args.cmd == "info":
+        elif args.backup_command == "info":
             if args.verify:
                 manifest = verify_backup(Path(args.path))
             else:
@@ -436,8 +429,12 @@ def main(argv: list[str] | None = None) -> None:
                 f"and {r['files']} files ({r['files_written']} written to {files.asset_dir()})"
             )
     except (BackupError, zipfile.BadZipFile, FileNotFoundError) as exc:
-        sys.exit(f"error: {exc}")
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    from recipes.cli import main
+
+    raise SystemExit(main(["backup", *sys.argv[1:]]))

@@ -1,0 +1,54 @@
+# Recipe Book configuration: copy to recipes.toml (or run `recipes config init`).
+#
+# Both executables (`recipes-server` and `recipes`) read this one file. They look for
+# --config PATH, then ./recipes.toml, ~/.config/recipes/recipes.toml and
+# /etc/recipes/recipes.toml. Nothing is read from environment variables.
+#
+# Relative paths resolve against this file's directory. The file holds secrets:
+# keep it readable only by you (chmod 600). Every key is optional except
+# database.url; the values below are the defaults.
+
+[database]
+# SQLAlchemy URL of the PostgreSQL database (docker compose up -d starts one).
+url = "postgresql+psycopg://recipes:recipes@localhost:5432/recipes"
+# Connections recipes-server keeps open, and how many more it may open when busy.
+pool_size = 2
+max_overflow = 1
+
+[storage]
+# Original files and attachments (the stand-in for object storage).
+asset_dir = "assets"
+
+[server]
+# Address and port for recipes-server. 0.0.0.0 to accept other devices.
+host = "127.0.0.1"
+port = 8000
+# Apply database migrations when the server starts.
+migrate_on_start = true
+# Worker threads for request handlers and file reads. 1 = one request at a time,
+# which suits a small machine; a few more help only with many users at once.
+threads = 1
+# Serve the interactive API docs at /docs and /openapi.json.
+api_docs = false
+
+[auth]
+# The shared household password, hashed: `recipes auth hash-password`.
+# Use a literal (single-quoted) string: the hash contains '$'.
+password_hash = ''
+# Signs session cookies, at least 32 characters: `recipes auth new-secret`.
+# Changing it logs out every device.
+session_secret = ''
+# true: the cookie only travels over HTTPS. Set false for plain http://localhost.
+cookie_secure = true
+
+[importer]
+# Importer state: manifest, unpacked archives, extractions, drafts, Claude cache.
+workspace_dir = "import"
+# Folder rules and ingredient aliases.
+rules = "import_rules.toml"
+# Claude model for PDF and photo extraction.
+model = "claude-opus-5-5"
+
+[anthropic]
+# Optional API key for the importer's Claude tiers. Empty: use `ant auth login`.
+api_key = ""

@@ -1,5 +1,3 @@
-import os
-
 from alembic import context
 from sqlalchemy import create_engine, pool
 
@@ -11,10 +9,12 @@ target_metadata = Base.metadata
 
 def _url() -> str:
     # Tests (and other callers) may pass a URL explicitly via Config.attributes.
-    url = config.attributes.get("url") or os.environ.get("DATABASE_URL")
-    if not url:
-        raise RuntimeError("Set DATABASE_URL to run migrations")
-    return url
+    url = config.attributes.get("url")
+    if url:
+        return url
+    from recipes.storage.db import database_url
+
+    return database_url()  # database.url from the config file
 
 
 def run_migrations_offline() -> None:
