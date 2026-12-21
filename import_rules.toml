@@ -1,0 +1,46 @@
+# Rules for `python -m recipes.importer`. See src/recipes/importer/rules.py.
+#
+# Folder rules match any folder name in a file's path (case-insensitive), so
+# they apply wherever the folder sits inside a scanned directory or zip.
+
+[folders."Breakfast"]
+category = "Breakfast"
+
+[folders."Desserts"]
+category = "Dessert"
+
+[folders."Sides, Sauces and Appetizers"]
+category = "Side, sauce or appetizer"
+
+# Recipes that are no longer made: import them, then archive.
+[folders."Reitired"]
+archived = true
+
+[folders."Retired"]
+archived = true
+
+# Reference sheets (calorie counts, BMR), not recipes.
+[folders."Info"]
+skip = true
+
+# Photographed cookbook pages: register the photos as unattached assets and
+# extract the recipes by hand.
+[folders."Hungarian Cookbook"]
+route = "manual"
+
+[triage]
+# PDFs longer than this are likely cookbooks or articles: send to the agent tier.
+max_pdf_pages = 6
+# Spreadsheet recipes with more structured versions than this go to the agent tier.
+max_versions = 3
+
+# Spelling as written in a source = canonical ingredient name. Applied before
+# fuzzy matching. Add entries here as reviews find near-duplicates.
+[ingredient_aliases]
+"mayo" = "Mayonnaise"
+"horseradish mustartd" = "Horseradish mustard"
+"chile powder" = "Chili powder"
+"dijon" = "Dijon mustard"
+"evoo" = "Olive oil"
+"extra-virgin olive oil" = "Olive oil"
+"extra virgin olive oil" = "Olive oil"

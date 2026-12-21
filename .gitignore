@@ -1,0 +1,36 @@
+# Whitelist: ignore everything at the top level, then opt specific paths back in.
+# Anything new at the root (data dumps, backups, scratch files) stays untracked
+# until it is added here on purpose.
+/*
+
+# Project files
+!/.gitignore
+!/.env.example
+!/README.md
+!/pyproject.toml
+!/uv.lock
+!/alembic.ini
+!/docker-compose.yml
+!/import_rules.toml
+
+# Source directories
+!/src/
+!/migrations/
+!/tests/
+!/scripts/
+!/docs/
+
+# Never tracked, even inside whitelisted directories
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+
+# Deliberately NOT whitelisted (personal data / generated state):
+#   recipes/      source recipe files
+#   import/       importer state ($IMPORT_DIR)
+#   assets/       stored originals ($ASSET_DIR)
+#   backup/       unpacked backup (its own git repo)
+#   *.zip         backup archives
+#   .venv/ .pytest_cache/
