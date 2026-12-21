@@ -17,7 +17,7 @@
 
   "vars": {
     // Where recipes-server answers: its Cloudflare Tunnel hostname (see docs).
-    "BACKEND_ORIGIN": "https://recipes-origin.example.com"
+    "BACKEND_ORIGIN": "https://recipes-origin.enlarium.com"
   },
   // PROXY_SECRET is a secret, not a var: `npx wrangler secret put PROXY_SECRET`.
 
@@ -30,9 +30,9 @@
 
   "observability": { "enabled": true },
 
-  // Serve on your own hostname instead of recipes.<account>.workers.dev:
-  // "routes": [{ "pattern": "recipes.example.com", "custom_domain": true }],
-  // and then turn off the workers.dev address:
+  // Serve on our own hostname instead of recipes.<account>.workers.dev.
+  "routes": [{ "pattern": "recipes.enlarium.com", "custom_domain": true }],
+  // Once that works, turn off the workers.dev address:
   // "workers_dev": false,
   "preview_urls": false
 }
