@@ -30,6 +30,10 @@ migrate_on_start = true
 threads = 1
 # Serve the interactive API docs at /docs and /openapi.json.
 api_docs = false
+# Behind the Cloudflare Worker: the same random value as the Worker's PROXY_SECRET
+# (`recipes auth new-secret` makes one). Every request must then carry it, and the
+# client address the Worker reports is used for the login limiter. Empty: no check.
+proxy_secret = ''
 
 [auth]
 # The shared household password, hashed: `recipes auth hash-password`.

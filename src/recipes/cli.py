@@ -39,6 +39,8 @@ port = 8000
 migrate_on_start = true
 # Worker threads for requests: 1 (one at a time) suits a small machine.
 threads = 1
+# Behind the Cloudflare Worker: the same value as its PROXY_SECRET (docs/cloudflare.md).
+proxy_secret = ''
 
 [auth]
 # From `recipes auth hash-password`. Literal (single-quoted) string: it contains '$'.

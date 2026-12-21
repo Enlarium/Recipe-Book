@@ -5,6 +5,7 @@
   "description": "Recipe Book web interface, bundled into src/recipes/api/static/build/",
   "scripts": {
     "build": "node build.mjs",
+    "build:worker": "node build.mjs --worker",
     "watch": "node build.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "node test/run.mjs"

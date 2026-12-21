@@ -265,7 +265,7 @@ All settings live in one TOML file, `recipes.toml`. [`recipes.example.toml`](rec
 |:--|:--|
 | `[database]` | `url` (required) |
 | `[storage]` | `asset_dir` (`assets`) |
-| `[server]` | `host` (`127.0.0.1`), `port` (`8000`), `migrate_on_start` (`true`) |
+| `[server]` | `host` (`127.0.0.1`), `port` (`8000`), `migrate_on_start` (`true`), `proxy_secret` (empty: no check) |
 | `[auth]` | `password_hash`, `session_secret`, `cookie_secure` (`true`) |
 | `[importer]` | `workspace_dir` (`import`), `rules` (`import_rules.toml`), `model` (`claude-opus-5-5`) |
 | `[anthropic]` | `api_key` (empty: use `ant auth login`) |
@@ -374,6 +374,8 @@ packaging/build.sh amd64                  # or arm64, or all → dist/<arch>/rec
 ```
 
 The build runs in Docker (`packaging/Dockerfile`). It bundles the TypeScript interface and the migrations with PyInstaller. The executables need glibc 2.35 or newer: Debian 12+, Ubuntu 22.04+, or Raspberry Pi OS bookworm+. A foreign architecture builds under QEMU. To set up a host, copy `recipes` and the `recipes-server/` folder, and write `/etc/recipes/recipes.toml` with `recipes config init`. [`packaging/recipes-server.service`](packaging/recipes-server.service) is an example systemd unit, and its header lists the setup commands. PostgreSQL runs separately on the host. For a machine with 1 GB of RAM or less (such as an OCI E2.1.Micro), see [docs/small-machines.md](docs/small-machines.md).
+
+On the public internet, the web interface runs as a Cloudflare Worker (`worker/`). The Worker serves the page and forwards `/api/*` to recipes-server through a Cloudflare Tunnel, so the VM opens no inbound ports. `server.proxy_secret` makes the server answer only the Worker. Setup: [docs/cloudflare.md](docs/cloudflare.md).
 
 ## Stages
 

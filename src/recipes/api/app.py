@@ -26,6 +26,7 @@ from recipes import config
 from recipes.storage import files, make_session_factory, repository
 
 from . import auth
+from .proxy import ProxyGuard
 from .static import BuiltFiles
 from .schemas import (
     ConfigurationIn,
@@ -76,6 +77,9 @@ app = FastAPI(
     docs_url="/docs" if _docs else None,
     redoc_url=None,
 )
+# Decided at import too: with server.proxy_secret set, only the Worker gets in.
+if config.is_configured() and config.get().server.proxy_secret:
+    app.add_middleware(ProxyGuard, secret=config.get().server.proxy_secret)
 
 
 @cache
@@ -580,6 +584,18 @@ def get_asset_thumbnail(request: Request, session: SessionDep, asset_id: uuid.UU
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
     return FileResponse(thumb, media_type="image/webp", headers=headers, content_disposition_type="inline")
+
+
+@app.get("/api/health", include_in_schema=False)
+def health(session: SessionDep) -> dict[str, str]:
+    """Public: 200 when the database answers, 503 when not. For uptime checks."""
+    from sqlalchemy import text
+
+    try:
+        session.execute(text("SELECT 1"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unavailable") from None
+    return {"status": "ok"}
 
 
 app.include_router(auth.router)

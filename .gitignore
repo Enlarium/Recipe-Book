@@ -23,12 +23,18 @@
 !/docs/
 !/frontend/
 !/packaging/
+!/worker/
 
 # Never tracked, even inside whitelisted directories
 __pycache__/
 node_modules/
 .test-build/
 /src/recipes/api/static/build/
+/worker/public/
+/worker/worker-configuration.d.ts
+.wrangler/
+.dev.vars
+.dev.vars.*
 *.py[cod]
 .env
 .env.*

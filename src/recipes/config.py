@@ -73,6 +73,9 @@ class ServerSettings:
     threads: int = 1
     # Serve the interactive API docs at /docs and /openapi.json.
     api_docs: bool = False
+    # Shared with the Cloudflare Worker (its PROXY_SECRET). When set, every request
+    # must carry it, and the Worker's client-IP header is trusted. Empty: no check.
+    proxy_secret: str = ""
 
 
 @dataclass(frozen=True)
@@ -117,7 +120,7 @@ MINIMUMS = {
     ("server", "port"): 1,
     ("server", "threads"): 1,
 }
-SECRETS = {("auth", "password_hash"), ("auth", "session_secret"), ("anthropic", "api_key")}
+SECRETS = {("server", "proxy_secret"), ("auth", "password_hash"), ("auth", "session_secret"), ("anthropic", "api_key")}
 
 
 # --- Loading ----------------------------------------------------------------------------

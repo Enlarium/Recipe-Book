@@ -2,7 +2,7 @@
 
 This guide takes you from a fresh checkout to a running database with recipes in it, the API, and the web interface in your browser.
 
-The web interface is written in TypeScript (`frontend/`) and bundled into `src/recipes/api/static/build/`. The FastAPI backend serves it at `/`, so one process (`recipes-server`) runs both the API and the page. Every setting comes from one config file, `recipes.toml`. To run the same programs as standalone executables on another machine, see [Building executables](#building-executables). The planned Cloudflare Worker deployment doesn't exist yet.
+The web interface is written in TypeScript (`frontend/`) and bundled into `src/recipes/api/static/build/`. The FastAPI backend serves it at `/`, so one process (`recipes-server`) runs both the API and the page. Every setting comes from one config file, `recipes.toml`. To run the same programs as standalone executables on another machine, see [Building executables](#building-executables). For the public deployment (the page on a Cloudflare Worker, the API on the VM), see [cloudflare.md](cloudflare.md).
 
 ```
 browser ──HTTP──▶ recipes-server (FastAPI) ──SQL──▶ PostgreSQL 17 (Docker)

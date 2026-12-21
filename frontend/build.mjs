@@ -1,5 +1,8 @@
 // Bundles the web interface into the FastAPI static folder,
 // ../src/recipes/api/static/build/. `--watch` rebuilds on change.
+// `--worker` bundles it for the Cloudflare Worker instead, into ../worker/public/:
+// no precompressed copies (Cloudflare compresses), and a `_headers` file with the
+// caching and security headers that the FastAPI server would otherwise send.
 //
 // Every file gets a content hash in its name (app-3FQ7XK2M.js), so the server
 // can tell browsers to keep it forever; src/index.html is copied with the
@@ -15,9 +18,44 @@ import { basename, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
-const outdir = fileURLToPath(new URL("../src/recipes/api/static/build/", import.meta.url));
+const worker = process.argv.includes("--worker");
+const outdir = fileURLToPath(new URL(worker ? "../worker/public/" : "../src/recipes/api/static/build/", import.meta.url));
 const template = fileURLToPath(new URL("src/index.html", import.meta.url));
 const watch = process.argv.includes("--watch");
+
+// Inline style="" attributes are used (sheet column widths, indents), scripts never.
+const CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "style-src-attr 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+// Cloudflare static-asset headers (https://developers.cloudflare.com/workers/static-assets/headers/).
+// Hashed names never change, so browsers keep them; index.html is checked each load.
+const HEADERS = `/*
+  Content-Security-Policy: ${CSP}
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+  Cross-Origin-Opener-Policy: same-origin
+  Strict-Transport-Security: max-age=31536000
+
+/app-*
+  Cache-Control: public, max-age=31536000, immutable
+
+/chunks/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+`;
 const COMPRESS = /\.(js|css|html|svg|json|map)$/;
 
 function files(dir) {
@@ -45,6 +83,10 @@ const finish = {
         .replace('src="app.js"', `src="${entry("app")}"`);
       mkdirSync(outdir, { recursive: true });
       writeFileSync(join(outdir, "index.html"), html);
+      if (worker) {
+        writeFileSync(join(outdir, "_headers"), HEADERS);
+        return;
+      }
       if (watch) return; // fast rebuilds; the server serves uncompressed files too
       for (const path of files(outdir).filter((p) => COMPRESS.test(p))) {
         const data = readFileSync(path);

@@ -1,0 +1,23 @@
+{
+  "name": "recipes-worker",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker: serves the Recipe Book interface and forwards /api/* to recipes-server",
+  "scripts": {
+    "build": "cd ../frontend && npm run build:worker",
+    "dev": "npm run build && wrangler dev",
+    "deploy": "npm run build && wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "wrangler types && tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.176.2"
+  },
+  "allowScripts": {
+    "workerd@1.20261217.1": true,
+    "esbuild@0.28.2": true
+  }
+}
