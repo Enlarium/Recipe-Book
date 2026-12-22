@@ -96,6 +96,11 @@ document.addEventListener("pointerdown", (e) => {
   swallowClick = true;
   claimEditor();
 }, true);
+// The swallowed click must not move focus either: after a flash, focus stays in
+// the editor, so Enter saves it instead of following the link that was clicked.
+document.addEventListener("mousedown", (e) => {
+  if (swallowClick) e.preventDefault();
+}, true);
 document.addEventListener("click", (e) => {
   if (!swallowClick) return;
   swallowClick = false;
