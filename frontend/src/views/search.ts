@@ -7,12 +7,14 @@
 
 import { api } from "../api";
 import { ingredientAutocomplete } from "../autocomplete";
+import { closeEditor, EditError, openEditor, text } from "../editing";
 import { $, debounce, esc, initials, minutes, tagChecklist, tagChips, totalSeconds } from "../dom";
 import { setHeaderInfo } from "../header";
 import { icon, type IconName } from "../icons";
 import { cachedTags, cachedUnits, ingredientNames, loadTags, loadUnits } from "../lookups";
 import { createPopover } from "../popover";
-import { recipeHash, replaceHash, searchHash } from "../router";
+import { navigate, recipeHash, replaceHash, searchHash } from "../router";
+import { input } from "./recipe-edit";
 import type { Ingredient, RecipeSummary, Tag } from "../types";
 
 const PAGE_SIZE = 50;
@@ -196,7 +198,7 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
           </div>
         </div>
         <div class="sidebar-actions">
-          <button type="button" class="button primary create-new" disabled title="Editing is coming in a later version">${icon("add")}<span>Create New</span></button>
+          <button type="button" class="button primary create-new" title="Start a new recipe">${icon("add")}<span>Create New</span></button>
         </div>
       </aside>
       <section class="results" aria-live="polite">
@@ -215,6 +217,31 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
   on($(".searchbar", root), "submit", (e) => {
     e.preventDefault();
     applyQuery();
+  });
+
+  // --- Create New ----------------------------------------------------------------
+  // Only the name is asked for; the new recipe opens and is filled in by editing it.
+
+  const actions = $(".sidebar-actions", root);
+  const createButton = $<HTMLButtonElement>(".create-new", root);
+  on(createButton, "click", () => {
+    const host = document.createElement("div");
+    host.className = "create-recipe";
+    actions.prepend(host);
+    const form = openEditor({
+      host,
+      created: true,
+      title: "New recipe",
+      fields: input("name", "Name", qInput.value.trim(), "required"),
+      onCancel: () => (createButton.hidden = false),
+      async save(form) {
+        const name = text(form, "name");
+        if (!name) throw new EditError("Give the recipe a name");
+        const recipe = await api.createRecipe(name);
+        navigate(recipeHash(recipe.id));
+      },
+    });
+    if (form) createButton.hidden = true;
   });
 
   // --- Search and paging -----------------------------------------------------
@@ -496,6 +523,7 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
 
   return () => {
     ac.abort();
+    closeEditor(false);
     loading?.abort();
     observer.disconnect();
     setHeaderInfo(null);

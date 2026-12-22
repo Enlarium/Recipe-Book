@@ -223,6 +223,12 @@ class _In(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class NewRecipeIn(_In):
+    """A new recipe: just its name. Everything else is filled in by editing it."""
+
+    name: Name
+
+
 class RecipePatch(_In):
     """Recipe fields to change; fields left out keep their value."""
 

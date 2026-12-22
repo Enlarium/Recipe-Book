@@ -19,5 +19,6 @@
 | Executable: `not found` although the file is there, or `Error loading shared library` | It is a musl build and the host isn't Alpine (or is older than Alpine 3.25). Run it on Alpine, or from a checkout with `uv` |
 | Executable can't find its libraries | It was copied out of its folder. Keep the folder together and link to it ([Server installation](deployment/server.md#install-the-executables)) |
 | Importer: `Could not resolve authentication method` | Run `ant auth login` or set `anthropic.api_key`, then `recipes import extract` again |
+| Recipe files show "File not found" (404) | The server's `storage.asset_dir` doesn't hold them. Its startup log names the folder (`asset_dir: …`) and warns if it's missing. Copy the files there or fix the setting, then restart: the config is read only at startup. Files imported with another config (e.g. a checkout's `recipes.toml`) go to that config's folder |
 | Restore: missing `files/` | A rotated backup needs the `files/` folder next to it ([Backups](guides/backups.md#rotating-backups)) |
 | Search results load full-size photos after a restore | Thumbnails aren't in backups: run `recipes thumbnails` |

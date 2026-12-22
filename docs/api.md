@@ -57,6 +57,7 @@ Each of these answers with the whole recipe as it now stands, like `GET /api/rec
 
 | Endpoint | Description |
 |:--|:--|
+| `POST /api/recipes` `{"name": …}` | Create a recipe with only a name and one empty default configuration, "Original" (201). Names need not be unique |
 | `PATCH /api/recipes/{id}` | Change name, description, notes, rating, times, default configuration and/or tags (`tag_ids` replaces them). Fields left out stay |
 | `PUT /api/recipes/{id}/instructions` `{"instructions": […]}` | Replace the steps, in order |
 | `PUT /api/recipes/{id}/configurations/{cid}` | Change a configuration's name, description and servings; `make_default` makes it the default. With `ingredients`, replace its lines |
@@ -65,7 +66,7 @@ Each of these answers with the whole recipe as it now stands, like `GET /api/rec
 
 An ingredient line is `{option, substitutions, line_notes}`. Each option names an `ingredient_id`, or an `ingredient_name` that is created if it doesn't exist yet, plus optional `quantity`, `unit_id`, `preparation` and notes.
 
-Creating and deleting recipes isn't supported yet.
+Deleting recipes isn't supported yet.
 
 ## Managing ingredients, tags and units
 

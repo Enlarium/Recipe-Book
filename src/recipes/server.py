@@ -61,8 +61,33 @@ def prepare(settings: config.Settings) -> None:
             "every API route will answer 503 until they are",
             settings.path,
         )
+    check_asset_dir(settings)
     if settings.server.migrate_on_start:
         in_child_process(migrate)
+
+
+def check_asset_dir(settings: config.Settings) -> bool:
+    """Log where stored files are served from; warn if the server can't read them.
+
+    The config is read once, at startup, so a server started before
+    ``storage.asset_dir`` was set (or before the files were copied there) keeps
+    answering 404 for every file. Returns whether the folder looks usable.
+    """
+    folder = settings.storage.asset_dir
+    log.info("asset_dir: %s", folder)
+    if not folder.is_dir():
+        log.warning(
+            "storage.asset_dir %s does not exist: every stored file will answer 404 "
+            "(expected on a new install before the first import). Set it in %s, "
+            "or copy the files there, then restart the server",
+            folder, settings.path,
+        )
+        return False
+    if not os.access(folder, os.R_OK | os.X_OK):
+        log.warning("storage.asset_dir %s is not readable by this user: every stored file "
+                    "will answer 404", folder)
+        return False
+    return True
 
 
 def migrate() -> None:

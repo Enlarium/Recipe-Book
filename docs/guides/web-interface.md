@@ -35,7 +35,7 @@ Clicking a source file opens it in an in-page viewer. Images can be rotated and 
 
 An ingredient name that doesn't exist yet is created when the line is saved.
 
-Creating new recipes isn't supported yet: **Create New** on the search page is disabled.
+**Create New** on the search page asks only for a name (it starts with whatever is in the search box). Saving creates the recipe with one empty configuration, "Original", and opens it, ready to fill in by editing. Another recipe with the same name is allowed.
 
 ## The list tabs
 

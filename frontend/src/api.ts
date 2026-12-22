@@ -92,6 +92,9 @@ export const api = {
   units: () => getJSON<Unit[]>("/api/units"),
 
   // Every edit answers with the whole recipe as it now stands.
+  /** A new recipe with just a name and one empty configuration; the rest is filled in by editing it. */
+  createRecipe: (name: string) => sendJSON<RecipeDetail>("POST", "/api/recipes", { name }),
+
   patchRecipe: (id: string, patch: RecipePatch) => sendJSON<RecipeDetail>("PATCH", recipePath(id), patch),
 
   putInstructions: (id: string, instructions: string[]) =>

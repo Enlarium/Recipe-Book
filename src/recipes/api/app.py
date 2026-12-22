@@ -37,6 +37,7 @@ from .schemas import (
     LineIn,
     MergeIn,
     NewConfigurationIn,
+    NewRecipeIn,
     NewTagIn,
     OptionIn,
     RecipeDetail,
@@ -265,6 +266,23 @@ def _copied_positions(config) -> list[repository.PositionSpec]:
         )
         for p in config.positions
     ]
+
+
+#: The empty configuration a new recipe starts with, so it always has a default.
+NEW_RECIPE_CONFIGURATION = "Original"
+
+
+@api.post("/recipes", response_model=RecipeDetail, status_code=201)
+def create_recipe(session: SessionDep, body: NewRecipeIn):
+    spec = repository.RecipeSpec(name=body.name, configurations=[repository.ConfigurationSpec(NEW_RECIPE_CONFIGURATION)])
+    try:
+        recipe = repository.create_recipe(session, spec)
+        repository.check_constraints(session)
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=_integrity_message(exc)) from None
+    return _detail(session, recipe.id)
 
 
 @api.patch("/recipes/{recipe_id}", response_model=RecipeDetail)

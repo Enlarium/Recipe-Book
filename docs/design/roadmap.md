@@ -25,9 +25,8 @@ Result: [Importing recipes](../guides/importing.md). PDFs and photos still need 
 6. Design an extended web interface, with the ability to search, filter, and randomly select recipes fulfilling certain criteria.
 7. Implement the extended interface.
 
-Result: [Web interface](../guides/web-interface.md). Search, filters, random order, editing existing recipes and the list tabs are in place.
+Result: [Web interface](../guides/web-interface.md). Search, filters, random order, creating and editing recipes and the list tabs are in place.
 
 Not done yet:
 
-- Creating new recipes from the interface ("Create New" on the search page is a stub).
 - The mobile layouts in the `interface/` mockups (the interface is desktop-only).

@@ -421,6 +421,31 @@ def test_add_configuration_to_recipe_without_one(client, data):
     assert config["is_default"] and config["ingredients"][0]["ingredient"] == "Tomato"
 
 
+def test_create_recipe(client, data):
+    r = client.post("/api/recipes", json={"name": "  Lentil Soup "})
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["name"] == "Lentil Soup"
+    [config] = body["configurations"]
+    assert config["is_default"] and config["name"] == "Original" and config["ingredients"] == []
+    assert body["instructions"] == [] and body["tags"] == []
+    assert client.get(f"/api/recipes/{body['id']}").json() == body
+    found = client.get("/api/recipes", params={"q": "lentil"}).json()["items"]
+    assert [x["id"] for x in found] == [body["id"]]
+
+
+def test_create_recipe_allows_a_taken_name(client, data):
+    r = client.post("/api/recipes", json={"name": "Beef Stew"})
+    assert r.status_code == 201, r.text
+    assert r.json()["id"] != str(data["recipe"].id)
+    assert client.get("/api/recipes", params={"q": "beef stew"}).json()["total"] == 2
+
+
+def test_create_recipe_needs_a_name(client, data):
+    for body in ({}, {"name": ""}, {"name": "   "}, {"name": "Soup", "rating": 3}):
+        assert client.post("/api/recipes", json=body).status_code == 422, body
+
+
 def test_units(client):
     units = client.get("/api/units").json()
     lb = next(u for u in units if u["abbreviation"] == "lb")
@@ -432,6 +457,7 @@ def test_edits_require_login(client, data):
     rid = data["recipe"].id
     assert client.patch(f"/api/recipes/{rid}", json={"rating": 1}).status_code == 401
     assert client.put(f"/api/recipes/{rid}/instructions", json={"instructions": []}).status_code == 401
+    assert client.post("/api/recipes", json={"name": "Sneaky"}).status_code == 401
     assert client.get("/api/units").status_code == 401
     assert client.get("/api/manage/ingredients").status_code == 401
     assert client.post("/api/manage/ingredients/merge", json={"keep_id": str(rid), "merge_ids": [str(rid)]}).status_code == 401
