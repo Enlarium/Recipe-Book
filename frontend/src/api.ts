@@ -3,6 +3,8 @@
 
 import type {
   ConfigurationInput,
+  DeleteResult,
+  RestoreResult,
   Ingredient,
   IngredientDetail,
   IngredientInput,
@@ -88,6 +90,8 @@ export const api = {
   recipe: (id: string) => getJSON<RecipeDetail>(`/api/recipes/${encodeURIComponent(id)}`),
 
   tags: () => getJSON<TagCategory[]>("/api/tags"),
+  /** Every tag, archived ones too (each says is_archived). */
+  allTags: () => getJSON<TagCategory[]>("/api/tags", new URLSearchParams({ include_archived: "1" })),
 
   units: () => getJSON<Unit[]>("/api/units"),
 
@@ -117,24 +121,31 @@ export const api = {
 
   // --- Catalog: the list tabs. Writes answer with the item as it now stands. ---
 
-  manageIngredients: () => getJSON<IngredientDetail[]>("/api/manage/ingredients"),
+  /** The active ingredients, or the archived ones (counting archived recipes). */
+  manageIngredients: (archived = false) =>
+    getJSON<IngredientDetail[]>("/api/manage/ingredients", new URLSearchParams(archived ? { archived: "1" } : {})),
   createIngredient: (body: IngredientInput) => sendJSON<IngredientDetail>("POST", "/api/manage/ingredients", body),
   updateIngredient: (id: string, body: IngredientInput) =>
     sendJSON<IngredientDetail>("PATCH", `/api/manage/ingredients/${encodeURIComponent(id)}`, body),
   mergeIngredients: (keep_id: string, merge_ids: string[]) =>
     sendJSON<IngredientDetail>("POST", "/api/manage/ingredients/merge", { keep_id, merge_ids }),
+  deleteIngredients: (ids: string[]) => sendJSON<DeleteResult>("POST", "/api/manage/ingredients/delete", { ids }),
+  restoreIngredients: (ids: string[]) => sendJSON<RestoreResult>("POST", "/api/manage/ingredients/restore", { ids }),
 
   manageUnits: () => getJSON<UnitDetail[]>("/api/manage/units"),
   createUnit: (body: UnitInput) => sendJSON<UnitDetail>("POST", "/api/manage/units", body),
   updateUnit: (id: string, body: UnitInput) =>
     sendJSON<UnitDetail>("PATCH", `/api/manage/units/${encodeURIComponent(id)}`, body),
+  deleteUnits: (ids: string[]) => sendJSON<DeleteResult>("POST", "/api/manage/units/delete", { ids }),
 
-  manageTags: (category: string) =>
-    getJSON<TagDetail[]>("/api/manage/tags", new URLSearchParams({ category })),
+  manageTags: (category: string, archived = false) =>
+    getJSON<TagDetail[]>("/api/manage/tags", new URLSearchParams({ category, ...(archived ? { archived: "1" } : {}) })),
   createTag: (category: string, body: TagInput) =>
     sendJSON<TagDetail>("POST", "/api/manage/tags", { ...body, category }),
   updateTag: (id: string, body: TagInput) =>
     sendJSON<TagDetail>("PATCH", `/api/manage/tags/${encodeURIComponent(id)}`, body),
+  deleteTags: (ids: string[]) => sendJSON<DeleteResult>("POST", "/api/manage/tags/delete", { ids }),
+  restoreTags: (ids: string[]) => sendJSON<RestoreResult>("POST", "/api/manage/tags/restore", { ids }),
 
   /** 'ok', or the reason the login failed. */
   async login(password: string): Promise<"ok" | string> {

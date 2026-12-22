@@ -9,7 +9,7 @@
 
 import { HttpError } from "./api";
 import { esc } from "./dom";
-import { icon } from "./icons";
+import { icon, type IconName } from "./icons";
 
 /** A problem with what was typed, shown in the editor like a server error. */
 export class EditError extends Error {}
@@ -26,6 +26,8 @@ export interface EditorOptions {
   extraActions?: string;
   /** Store the change; the caller re-renders the page afterwards. Throw to show an error. */
   save(form: HTMLFormElement): Promise<void>;
+  /** The submit button, when it is not a plain Save (a confirmed deletion, say). */
+  submit?: { label: string; icon: IconName; danger?: boolean };
   remove?: { label: string; confirm?: string; run(): Promise<void> };
   /** Wire up the fields (autocomplete, add/remove rows…); listeners should use `signal`. */
   setup?(form: HTMLFormElement, signal: AbortSignal): void;
@@ -138,7 +140,7 @@ export function openEditor(o: EditorOptions): HTMLFormElement | null {
           ${o.remove ? `<button type="button" class="button small danger" data-action="delete">${icon("delete")}<span>${esc(o.remove.label)}</span></button>` : ""}
         </span>
         <button type="button" class="button small" data-action="cancel">Cancel</button>
-        <button type="submit" class="button small primary">${icon("check")}<span>Save</span></button>
+        <button type="submit" class="button small ${o.submit?.danger ? "danger" : "primary"}">${icon(o.submit?.icon ?? "check")}<span>${esc(o.submit?.label ?? "Save")}</span></button>
       </div>
     </form>`);
   const form = o.host.querySelector<HTMLFormElement>("form.editor")!;

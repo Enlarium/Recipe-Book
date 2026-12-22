@@ -23,7 +23,7 @@ Behind the Cloudflare Worker, `server.proxy_secret` adds a check in front of all
 |:--|:--|
 | `GET /api/recipes?…` | Search → `{total, items}` ([below](#searching)) |
 | `GET /api/recipes/{id}` | Full recipe: configurations, ingredient lines with substitutions, instructions, tags, source files |
-| `GET /api/tags` | Tags grouped by category |
+| `GET /api/tags` | Tags grouped by category. Archived tags only with `include_archived=1`; each tag has `is_archived` |
 | `GET /api/ingredients?q=…` | Ingredient autocomplete by name or alias |
 | `GET /api/ingredients?id=…&id=…` | Ingredients by id |
 | `GET /api/units` | Units of measure |
@@ -32,7 +32,7 @@ Behind the Cloudflare Worker, `server.proxy_secret` adds a check in front of all
 
 ## Searching
 
-`GET /api/recipes` returns `{total, items}`: the number of matches and one page of recipe summaries. Archived recipes are left out. All filters combine with AND.
+`GET /api/recipes` returns `{total, items}`: the number of matches and one page of recipe summaries. Archived recipes are left out, unless `archived=1`, which searches only the archived ones. All filters combine with AND. Each summary has `is_archived`.
 
 | Parameter | Meaning |
 |:--|:--|
@@ -44,6 +44,7 @@ Behind the Cloudflare Worker, `server.proxy_secret` adds a check in front of all
 | `time` (repeatable) | Total time (preparation + cooking + resting) in minutes: `low-high`, `low-` or `-high`. A recipe matches if it falls in any of the ranges |
 | `max_minutes` | Total time at most this many minutes |
 | `unit` (repeatable) | Uses any of these units |
+| `archived` | `1`: search the archived recipes instead of the active ones |
 | `seed` | Random order, stable for the seed, so pages don't overlap. Without it, results sort by name |
 | `limit`, `offset` | Paging: `limit` 1–200 (default 50), `offset` ≥ 0 |
 
@@ -58,7 +59,7 @@ Each of these answers with the whole recipe as it now stands, like `GET /api/rec
 | Endpoint | Description |
 |:--|:--|
 | `POST /api/recipes` `{"name": …}` | Create a recipe with only a name and one empty default configuration, "Original" (201). Names need not be unique |
-| `PATCH /api/recipes/{id}` | Change name, description, notes, rating, times, default configuration and/or tags (`tag_ids` replaces them). Fields left out stay |
+| `PATCH /api/recipes/{id}` | Change name, description, notes, rating, times, default configuration and/or tags (`tag_ids` replaces them; `new_tags: [{category, name}]` adds tags by name alongside, reusing a tag of that name in any case, reviving an archived one, or creating it; it needs `tag_ids`). Fields left out stay. `is_archived: true` archives the recipe; `false` restores it, together with any archived ingredient or tag it uses |
 | `PUT /api/recipes/{id}/instructions` `{"instructions": […]}` | Replace the steps, in order |
 | `PUT /api/recipes/{id}/configurations/{cid}` | Change a configuration's name, description and servings; `make_default` makes it the default. With `ingredients`, replace its lines |
 | `POST /api/recipes/{id}/configurations` | Add a configuration (201). Without `ingredients`, `copy_from` copies the lines of another |
@@ -70,7 +71,9 @@ Deleting recipes isn't supported yet.
 
 ## Managing ingredients, tags and units
 
-The list tabs of the interface use `/api/manage/*`. Each item comes with `recipe_count`: the number of active recipes that use it, a parent's count including its children's recipes.
+The list tabs of the interface use `/api/manage/*`. Each item comes with `recipe_count`: the number of active recipes that use it, a parent's count including its children's recipes. Each also has `removal`: what deleting it would do. `"delete"` means nothing uses it. `"archive"` means only archived recipes, or archived children, use it, so it is archived instead and those recipes keep it (ingredients and tags only). `null` means it is in use and cannot be deleted. Units cannot be archived, so any recipe using one, archived or not, keeps it.
+
+With `archived=1`, `GET /api/manage/ingredients` and `GET /api/manage/tags` list the archived items instead, and `recipe_count` counts archived recipes. Creating an ingredient or tag whose name (ignoring case; for tags, within the category) belongs to an archived one brings that one back instead: the answer is 200 with `revived: true`, the given description and parent replace the old ones unless left blank, and the given aliases are added to the old ones.
 
 | Endpoint | Description |
 |:--|:--|
@@ -78,12 +81,17 @@ The list tabs of the interface use `/api/manage/*`. Each item comes with `recipe
 | `POST /api/manage/ingredients` `{name, description, parent_id, aliases}` | Create one (201) |
 | `PATCH /api/manage/ingredients/{id}` | Change one; `aliases` replaces them |
 | `POST /api/manage/ingredients/merge` `{keep_id, merge_ids}` | Move every recipe line, child and alias of the merged ingredients to the kept one, add their names as its aliases, then delete them |
+| `POST /api/manage/ingredients/delete` `{ids}` | Delete or archive each, as `removal` says. If any is in use, nothing changes (422). Answers `{deleted, archived}` |
+| `POST /api/manage/ingredients/restore` `{ids}` | Unarchive them (not their archived parents). Answers `{restored}` |
 | `GET /api/manage/tags?category=NAME` | The tags of one category |
 | `POST /api/manage/tags` `{category, name, description, parent_id}` | Create one (201) |
 | `PATCH /api/manage/tags/{id}` `{name, description, parent_id}` | Change one |
+| `POST /api/manage/tags/delete` `{ids}` | As for ingredients |
+| `POST /api/manage/tags/restore` `{ids}` | As for ingredients |
 | `GET /api/manage/units` | Every unit |
 | `POST /api/manage/units` `{name, abbreviation, unit_type}` | Create one (201) |
 | `PATCH /api/manage/units/{id}` | Change one |
+| `POST /api/manage/units/delete` `{ids}` | Delete units no recipe uses; all or nothing |
 
 A parent may not be the item itself or one of its descendants. Invalid changes, such as a duplicate name, answer 422 with a message; unknown ids answer 404.
 

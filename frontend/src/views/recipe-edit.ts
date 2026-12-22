@@ -2,10 +2,11 @@
 // into an API request. views/recipe.ts decides where an editor opens and what
 // happens after a save.
 
-import { ingredientAutocomplete } from "../autocomplete";
-import { esc, quantity, tagChecklist } from "../dom";
+import { autocomplete, ingredientAutocomplete } from "../autocomplete";
+import { esc, quantity } from "../dom";
 import { EditError, field, markChanged, parseMinutes, parseQuantity, text } from "../editing";
 import { icon } from "../icons";
+import { editHintLower } from "../touch";
 import type {
   Configuration,
   ConfigurationInput,
@@ -15,6 +16,7 @@ import type {
   OptionInput,
   RecipeDetail,
   RecipePatch,
+  Tag,
   TagCategory,
   Unit,
 } from "../types";
@@ -116,7 +118,7 @@ export function metaFields(r: RecipeDetail): string {
       ${input("cook", "Cook (min)", minutesValue(r.cooking_time_seconds), 'inputmode="decimal"')}
       ${input("rest", "Rest (min)", minutesValue(r.resting_time_seconds), 'inputmode="decimal"')}
     </div>
-    <p class="field-help muted">Servings belong to the configuration: right-click the configuration button.</p>`;
+    <p class="field-help muted">Servings belong to the configuration: ${editHintLower().replace(" to edit", "")} the configuration button.</p>`;
 }
 
 export function readMeta(form: HTMLFormElement): RecipePatch {
@@ -129,16 +131,122 @@ export function readMeta(form: HTMLFormElement): RecipePatch {
   };
 }
 
-export function tagFields(categories: TagCategory[], r: RecipeDetail): string {
-  const selected = new Set(r.tags.map((t) => t.id));
-  return `<div class="tag-editor">${categories
-    .map((c) => `<fieldset class="tag-group"><legend>${esc(c.name)}</legend>${tagChecklist(c.tags, selected)}</fieldset>`)
-    .join("")}</div>`;
+/** The tag groups the editor offers, in order. Other categories' tags (Ingredient,
+ * Rating) are kept as they are: ingredients come from the ingredient list. */
+const TAG_GROUPS = [
+  { category: "Recipe category", label: "Category" },
+  { category: "Season", label: "Season" },
+  { category: "Equipment", label: "Equipment" },
+] as const;
+
+const EDITABLE = new Set<string>(TAG_GROUPS.map((g) => g.category));
+
+function tagChip(name: string, attr: string): string {
+  return `<span class="chip" ${attr}>${esc(name)}
+    <button type="button" class="chip-remove" aria-label="Remove ${esc(name)}">${icon("close")}</button></span>`;
+}
+
+export function tagFields(r: RecipeDetail): string {
+  const kept = r.tags.filter((t) => !EDITABLE.has(t.category)).map((t) => t.id);
+  return `<div class="tag-editor" data-keep="${esc(kept.join(" "))}">${TAG_GROUPS.map((g) => `
+    <div class="tag-group" data-category="${esc(g.category)}">
+      <span class="field-label">${esc(g.label)}</span>
+      <div class="chips">${r.tags
+        .filter((t) => t.category === g.category)
+        .map((t) => tagChip(t.name, `data-id="${esc(t.id)}"`))
+        .join("")}</div>
+      <div class="autocomplete">
+        <input class="text-input" type="text" autocomplete="off" aria-label="Add a ${esc(g.label.toLowerCase())} tag"
+          placeholder="Type to search or create">
+        <ul class="suggestions" role="listbox" hidden></ul>
+      </div>
+    </div>`).join("")}
+  </div>`;
+}
+
+/** Wire each group's search box: pick an existing tag or create one on save. */
+export function setupTags(form: HTMLFormElement, categories: TagCategory[], r: RecipeDetail, signal: AbortSignal): void {
+  form.addEventListener("click", (e) => {
+    const chip = (e.target as HTMLElement).closest(".chip-remove")?.closest(".chip");
+    if (!chip) return;
+    const box = chip.closest(".tag-group")!.querySelector<HTMLInputElement>("input")!;
+    chip.remove();
+    markChanged(form);
+    box.focus();
+  }, { signal });
+
+  form.querySelectorAll<HTMLElement>(".tag-group").forEach((group) => {
+    const category = group.dataset.category!;
+    const chips = group.querySelector<HTMLElement>(".chips")!;
+    const box = group.querySelector<HTMLInputElement>("input")!;
+    // The recipe's archived tags are not in the lists; offer them too.
+    const listed = categories.find((c) => c.name === category)?.tags ?? [];
+    const ids = new Set(listed.map((t) => t.id));
+    const all = [...listed, ...r.tags.filter((t) => t.category === category && !ids.has(t.id))];
+    const names = new Map(all.map((t) => [t.id, t.name]));
+    const chosen = () => [...chips.querySelectorAll<HTMLElement>(".chip")];
+    const chosenNames = () => new Set(chosen().map((c) => (c.dataset.id ? names.get(c.dataset.id) ?? "" : c.dataset.new!).toLowerCase()));
+
+    const add = (chip: string) => {
+      chips.insertAdjacentHTML("beforeend", chip);
+      box.value = "";
+      markChanged(form);
+    };
+
+    autocomplete<Tag>(box, group.querySelector<HTMLUListElement>(".suggestions")!, signal, {
+      allowCreate: true,
+      browse: true,
+      onChoose(choice) {
+        const taken = chosenNames();
+        if ("item" in choice) {
+          if (!taken.has(choice.item.name.toLowerCase())) add(tagChip(choice.item.name, `data-id="${esc(choice.item.id)}"`));
+          else box.value = "";
+          return;
+        }
+        const name = choice.create.trim();
+        if (taken.has(name.toLowerCase())) return void (box.value = "");
+        // A typed name that matches an existing tag picks that tag.
+        const existing = all.find((t) => t.name.toLowerCase() === name.toLowerCase());
+        add(existing ? tagChip(existing.name, `data-id="${esc(existing.id)}"`) : tagChip(name, `data-new="${esc(name)}" title="New tag, created on save"`));
+      },
+      onKey(e) {
+        if (e.key === "Backspace" && !box.value) {
+          const last = chosen().at(-1);
+          if (last) {
+            last.remove();
+            markChanged(form);
+          }
+        }
+      },
+    }, {
+      async find(q) {
+        const key = q.toLowerCase();
+        const taken = chosenNames();
+        return all
+          .filter((t) => !taken.has(t.name.toLowerCase()) && t.name.toLowerCase().includes(key))
+          .sort((a, b) => Number(!a.name.toLowerCase().startsWith(key)) - Number(!b.name.toLowerCase().startsWith(key)));
+      },
+      row: (t) => `${esc(t.name)}${t.parent_id && names.has(t.parent_id) ? `<span class="muted parent">${esc(names.get(t.parent_id)!)}</span>` : ""}`,
+      exact: (t, key) => t.name.toLowerCase() === key,
+      exists: (key) => chosenNames().has(key),
+      empty: "No matching tag",
+    });
+  });
 }
 
 export function readTags(form: HTMLFormElement): RecipePatch {
-  const ids = [...form.querySelectorAll<HTMLInputElement>(".tag-editor input:checked")].map((i) => i.value);
-  return { tag_ids: [...new Set(ids)] };
+  const editor = form.querySelector<HTMLElement>(".tag-editor")!;
+  const ids = (editor.dataset.keep ?? "").split(" ").filter(Boolean);
+  const newTags: { category: string; name: string }[] = [];
+  editor.querySelectorAll<HTMLElement>(".tag-group").forEach((group) => {
+    group.querySelectorAll<HTMLElement>(".chip").forEach((chip) => {
+      if (chip.dataset.id) ids.push(chip.dataset.id);
+      else if (chip.dataset.new) newTags.push({ category: group.dataset.category!, name: chip.dataset.new });
+    });
+    const typed = group.querySelector<HTMLInputElement>("input")!.value.trim();
+    if (typed) throw new EditError(`Pick or create “${typed}” from the list, or clear the box`);
+  });
+  return { tag_ids: [...new Set(ids)], ...(newTags.length ? { new_tags: newTags } : {}) };
 }
 
 // --- Instructions -------------------------------------------------------------------------

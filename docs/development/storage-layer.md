@@ -36,6 +36,8 @@
 
 - `resolve_ingredient` looks up a name or alias. `create_ingredient`, `update_ingredient`, `get_ingredients`, `list_ingredients`.
 - `merge_ingredients(session, keep_id, merge_ids)` moves every recipe option, child and alias of the merged ingredients to the kept one, adds the merged names as its aliases, then deletes them. If a recipe line ends up offering the same ingredient twice, only the first (the default) is kept.
+- `ingredient_removals`, `tag_removals`, `unit_removals` give each item's `DELETE`, `ARCHIVE` or `None` (in use). References from active recipes or active children mean `None`. References only from archived ones mean `ARCHIVE`, except for units, which cannot be archived. `delete_ingredients`, `delete_tags`, `delete_units` apply that to a batch, and raise `ValueError` without changing anything if any item is in use. `ingredient_for_name` unarchives an archived ingredient it finds.
+- `archived_ingredient_named`, `archived_tag_named`, `revive_ingredient`, `revive_tag` back Create New's revival; `restore_ingredients`, `restore_tags` unarchive. `list_ingredients(archived=True)`, `list_tags(archived_only=True)` and the `*_recipe_counts(archived=True)` functions serve the archived view. `SearchCriteria.archived_only` searches archived recipes. `unarchive_recipe` also unarchives the ingredients and tags the recipe uses; `archive_recipe` leaves them alone.
 - `create_tag`, `update_tag`, `tag_recipe`, `list_tags`, `get_tag_category`.
 - `create_unit`, `update_unit`, `list_units`.
 - `ingredient_recipe_counts`, `tag_recipe_counts`, `unit_recipe_counts`: the number of active recipes using each item. A parent's count includes its children's recipes, the same rule search uses.

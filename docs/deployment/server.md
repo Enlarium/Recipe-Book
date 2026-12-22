@@ -82,8 +82,10 @@ Either restore a backup made elsewhere (`recipes backup restore`, then `recipes 
 
 ## Upgrading
 
-1. Build new executables.
-2. Replace the two folders in `/opt` (the `rm -rf` and `cp` above).
-3. `doas rc-service recipes-server restart`. New migrations are applied on start.
+`packaging/deploy.sh <ssh-host>` does all of this from the development machine: it builds, uploads, backs up the database, stops the server, replaces the folders in `/opt`, starts the server again and shows its status and latest log lines. `--no-build` deploys the build already in `dist/amd64`. By hand:
+
+1. Build new executables. Back up the database first (`recipes backup rotate`): the server applies new migrations when it starts, and some can't be undone.
+2. `doas rc-service recipes-server stop`, then replace the two folders in `/opt` (the `rm -rf` and `cp` above). Unpack the new build into an empty folder, so that no files from an older build are carried over.
+3. `doas rc-service recipes-server start`. New migrations are applied on start.
 
 The Cloudflare Worker deploys separately, so an API change should keep the old page working until the new one is deployed.

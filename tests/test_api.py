@@ -308,13 +308,48 @@ def test_patch_recipe_fields_and_tags(client, data):
     assert client.get(f"/api/recipes/{rid}").json()["name"] == "Hearty Stew"
 
 
+def test_patch_recipe_new_tags(client, session, data):
+    rid = data["recipe"].id
+    season = repo.get_tag_category(session, "Season")
+    summer = repo.create_tag(session, "Summer", season.id)
+    summer.is_archived = True
+    session.commit()
+    keep = [str(data["stew"].id)]
+    r = client.patch(f"/api/recipes/{rid}", json={"tag_ids": keep, "new_tags": [
+        {"category": "Equipment", "name": " Dutch oven "},
+        {"category": "Season", "name": "WINTER"},  # an existing tag, any case
+        {"category": "season", "name": "summer"},  # an archived one comes back
+    ]})
+    assert r.status_code == 200, r.text
+    tags = {(t["category"], t["name"]) for t in r.json()["tags"]}
+    assert tags == {("Recipe category", "Stew"), ("Equipment", "Dutch oven"), ("Season", "Winter"), ("Season", "Summer")}
+    assert not any(t["is_archived"] for t in r.json()["tags"])
+    equipment = next(c for c in client.get("/api/tags").json() if c["name"] == "Equipment")
+    assert [t["name"] for t in equipment["tags"]] == ["Dutch oven"]
+    # Asking again reuses the tag rather than making a second one.
+    r = client.patch(f"/api/recipes/{rid}", json={"tag_ids": [], "new_tags": [{"category": "Equipment", "name": "dutch OVEN"}]})
+    assert [t["name"] for t in r.json()["tags"]] == ["Dutch oven"]
+    equipment = next(c for c in client.get("/api/tags").json() if c["name"] == "Equipment")
+    assert len(equipment["tags"]) == 1
+
+
+def test_patch_recipe_new_tags_rejects_bad_input(client, data):
+    rid = data["recipe"].id
+    url = f"/api/recipes/{rid}"
+    assert client.patch(url, json={"tag_ids": [], "new_tags": [{"category": "Nope", "name": "x"}]}).status_code == 422
+    assert client.patch(url, json={"new_tags": [{"category": "Season", "name": "x"}]}).status_code == 422
+    assert client.patch(url, json={"tag_ids": [], "new_tags": [{"category": "Season", "name": " "}]}).status_code == 422
+    # Nothing was created or changed.
+    assert {t["name"] for t in client.get(url).json()["tags"]} == {"Stew", "Winter"}
+
+
 def test_patch_recipe_rejects_bad_input(client, data):
     rid = data["recipe"].id
     assert client.patch(f"/api/recipes/{rid}", json={"name": "  "}).status_code == 422
     assert client.patch(f"/api/recipes/{rid}", json={"name": None}).status_code == 422
     assert client.patch(f"/api/recipes/{rid}", json={"rating": 6}).status_code == 422
     assert client.patch(f"/api/recipes/{rid}", json={"cooking_time_seconds": -1}).status_code == 422
-    assert client.patch(f"/api/recipes/{rid}", json={"is_archived": True}).status_code == 422
+    assert client.patch(f"/api/recipes/{rid}", json={"is_archived": None}).status_code == 422
     assert client.patch(f"/api/recipes/{rid}", json={"tag_ids": [str(uuid.uuid4())]}).status_code == 404
     other = client.get("/api/recipes", params={"q": "tomato"}).json()["items"][0]["id"]
     other_config = _config(client.get(f"/api/recipes/{rid}").json())["id"]
@@ -462,6 +497,10 @@ def test_edits_require_login(client, data):
     assert client.get("/api/manage/ingredients").status_code == 401
     assert client.post("/api/manage/ingredients/merge", json={"keep_id": str(rid), "merge_ids": [str(rid)]}).status_code == 401
     assert client.patch(f"/api/manage/tags/{data['soup'].id}", json={"name": "x"}).status_code == 401
+    for path in ("ingredients", "units", "tags"):
+        assert client.post(f"/api/manage/{path}/delete", json={"ids": [str(rid)]}).status_code == 401
+        if path != "units":
+            assert client.post(f"/api/manage/{path}/restore", json={"ids": [str(rid)]}).status_code == 401
 
 
 def test_search_time_ranges(client, session, data):
@@ -546,3 +585,100 @@ def test_manage_tags(client, data):
 
     r = client.patch(f"/api/manage/tags/{cats['Stew']['id']}", json={"name": "Stews", "description": "Slow"})
     assert r.status_code == 200 and r.json()["name"] == "Stews" and r.json()["parent_id"] is None
+
+
+def test_manage_delete(client, session, data):
+    listed = {i["name"]: i for i in client.get("/api/manage/ingredients").json()}
+    assert listed["Beef"]["removal"] is None
+    spare = client.post("/api/manage/ingredients", json={"name": "Saffron"}).json()
+    assert spare["removal"] == "delete"
+    r = client.post("/api/manage/ingredients/delete", json={"ids": [spare["id"], listed["Beef"]["id"]]})
+    assert r.status_code == 422 and "Beef" in r.json()["detail"]
+    assert any(i["name"] == "Saffron" for i in client.get("/api/manage/ingredients").json())
+    r = client.post("/api/manage/ingredients/delete", json={"ids": [spare["id"]]})
+    assert r.status_code == 200 and r.json() == {"deleted": 1, "archived": 0}
+    assert client.post("/api/manage/ingredients/delete", json={"ids": []}).status_code == 422
+    assert client.post("/api/manage/ingredients/delete", json={"ids": [str(uuid.uuid4())]}).status_code == 404
+
+    # Only an archived recipe uses Pork and the Winter tag: they are archived.
+    repo.archive_recipe(session, data["recipe"].id)
+    session.commit()
+    pork = next(i for i in client.get("/api/manage/ingredients").json() if i["name"] == "Pork")
+    assert pork["removal"] == "archive"
+    r = client.post("/api/manage/ingredients/delete", json={"ids": [pork["id"]]})
+    assert r.json() == {"deleted": 0, "archived": 1}
+    assert all(i["name"] != "Pork" for i in client.get("/api/manage/ingredients").json())
+
+    seasons = {t["name"]: t for t in client.get("/api/manage/tags", params={"category": "Season"}).json()}
+    assert seasons["Winter"]["removal"] == "archive"
+    r = client.post("/api/manage/tags/delete", json={"ids": [seasons["Winter"]["id"]]})
+    assert r.json() == {"deleted": 0, "archived": 1}
+    cats = {t["name"]: t for t in client.get("/api/manage/tags", params={"category": "Recipe category"}).json()}
+    assert cats["Soup"]["removal"] is None  # Tomato Soup is active
+    assert client.post("/api/manage/tags/delete", json={"ids": [cats["Soup"]["id"]]}).status_code == 422
+
+    units = {u["abbreviation"]: u for u in client.get("/api/manage/units").json()}
+    assert units["lb"]["removal"] is None  # the archived recipe still uses it
+    assert units["g"]["removal"] == "delete"
+    assert client.post("/api/manage/units/delete", json={"ids": [units["lb"]["id"]]}).status_code == 422
+    r = client.post("/api/manage/units/delete", json={"ids": [units["g"]["id"]]})
+    assert r.json() == {"deleted": 1, "archived": 0}
+
+
+def test_archive_and_restore_recipe(client, data):
+    rid = data["recipe"].id
+    assert client.get(f"/api/recipes/{rid}").json()["is_archived"] is False
+    r = client.patch(f"/api/recipes/{rid}", json={"is_archived": True})
+    assert r.status_code == 200 and r.json()["is_archived"] is True
+    names = lambda **p: [x["name"] for x in client.get("/api/recipes", params=p).json()["items"]]
+    assert "Beef Stew" not in names()
+    found = client.get("/api/recipes", params={"archived": "1"}).json()
+    assert [x["name"] for x in found["items"]] == ["Beef Stew"] and found["items"][0]["is_archived"] is True
+    assert names(archived="1", q="soup") == []
+    # Archived recipes still open, and their counts move to the archived view.
+    assert client.get(f"/api/recipes/{rid}").status_code == 200
+    seasons = client.get("/api/manage/tags", params={"category": "Season"}).json()
+    assert next(t for t in seasons if t["name"] == "Winter")["recipe_count"] == 0
+    r = client.patch(f"/api/recipes/{rid}", json={"is_archived": False})
+    assert r.json()["is_archived"] is False and "Beef Stew" in names()
+    client.post("/api/logout")
+    assert client.patch(f"/api/recipes/{rid}", json={"is_archived": True}).status_code == 401
+
+
+def test_manage_archived_revive_and_restore(client, session, data):
+    repo.archive_recipe(session, data["recipe"].id)
+    session.commit()
+    pork = next(i for i in client.get("/api/manage/ingredients").json() if i["name"] == "Pork")
+    client.post("/api/manage/ingredients/delete", json={"ids": [pork["id"]]})
+
+    archived = client.get("/api/manage/ingredients", params={"archived": "1"}).json()
+    assert [(i["name"], i["recipe_count"], i["is_archived"], i["removal"]) for i in archived] == [
+        ("Pork", 1, True, "archive")]
+    # Create New with its name brings it back, same id.
+    r = client.post("/api/manage/ingredients", json={"name": "pork", "description": "Pig"})
+    assert r.status_code == 200, r.text
+    assert r.json()["revived"] is True and r.json()["id"] == pork["id"] and r.json()["description"] == "Pig"
+    assert client.get("/api/manage/ingredients", params={"archived": "1"}).json() == []
+    # An active duplicate is still refused, and a new name is still a 201.
+    assert client.post("/api/manage/ingredients", json={"name": "Pork"}).status_code == 422
+    r = client.post("/api/manage/ingredients", json={"name": "Lamb"})
+    assert r.status_code == 201 and r.json()["revived"] is False
+
+    client.post("/api/manage/ingredients/delete", json={"ids": [pork["id"]]})
+    r = client.post("/api/manage/ingredients/restore", json={"ids": [pork["id"]]})
+    assert r.status_code == 200 and r.json() == {"restored": 1}
+    assert client.post("/api/manage/ingredients/restore", json={"ids": [str(uuid.uuid4())]}).status_code == 404
+
+    winter = next(t for t in client.get("/api/manage/tags", params={"category": "Season"}).json() if t["name"] == "Winter")
+    client.post("/api/manage/tags/delete", json={"ids": [winter["id"]]})
+    listed = client.get("/api/manage/tags", params={"category": "Season", "archived": "1"}).json()
+    assert [(t["name"], t["recipe_count"], t["is_archived"]) for t in listed] == [("Winter", 1, True)]
+    every = client.get("/api/tags", params={"include_archived": "1"}).json()
+    assert any(t["name"] == "Winter" and t["is_archived"] for c in every for t in c["tags"])
+    assert not any(t["name"] == "Winter" for c in client.get("/api/tags").json() for t in c["tags"])
+    r = client.post("/api/manage/tags", json={"category": "Season", "name": "WINTER"})
+    assert r.status_code == 200 and r.json()["revived"] and r.json()["id"] == winter["id"]
+    client.post("/api/manage/tags/delete", json={"ids": [winter["id"]]})
+    assert client.post("/api/manage/tags/restore", json={"ids": [winter["id"]]}).json() == {"restored": 1}
+    for path in ("ingredients", "tags"):
+        assert client.post(f"/api/manage/{path}/restore", json={"ids": []}).status_code == 422

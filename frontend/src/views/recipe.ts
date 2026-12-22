@@ -1,6 +1,8 @@
 // Recipe page (recipe_detail.html): ingredients of one configuration on the
 // left (click one to check it off), name, description and instructions on the
 // right, and a footer with the source files and the configuration selector.
+// Narrow screens (recipe_detail_mobile.html) stack them in one column: name,
+// photo, ingredients, instructions, with the footer kept at the bottom.
 // #/recipe/<id>?config=<id>
 //
 // Editing: right-click a section or a row to edit it in place (Shift+right-click
@@ -12,9 +14,10 @@ import { $, esc, minutes, quantity, stars, tagChips, totalSeconds } from "../dom
 import { claimEditor, closeEditor, EditError, errorMessage, openEditor, type EditorOptions } from "../editing";
 import { setHeaderInfo } from "../header";
 import { icon } from "../icons";
-import { loadTags, loadUnits } from "../lookups";
+import { invalidateIngredients, invalidateTags, loadTags, loadUnits } from "../lookups";
 import { createPopover } from "../popover";
 import { recipeHash, replaceHash } from "../router";
+import { clickWord, editHint } from "../touch";
 import { canView, openViewer } from "../viewer";
 import type { Configuration, IngredientLine, IngredientOption, RecipeDetail, Source } from "../types";
 import * as edit from "./recipe-edit";
@@ -41,6 +44,13 @@ function ingredientRow(line: IngredientLine, index: number, checked: boolean): s
       <span class="ing-unit">${esc(line.unit ?? "")}</span>
     </span>
   </button></li>`;
+}
+
+/** 55 → "55m", 135 → "2h 15m", 120 → "2h". */
+function shortMinutes(seconds: number): string {
+  const m = Math.round(seconds / 60);
+  if (m < 60) return `${m}m`;
+  return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m / 60}h`;
 }
 
 function servingsText(c: Configuration | undefined): string | null {
@@ -81,9 +91,8 @@ function instructionList(steps: string[]): string {
     .join("")}${listAdd(steps.length ? "Add a step" : "No instructions recorded. Click to add a step.")}</ol>`;
 }
 
-const EDIT_HINT = "Right-click to edit";
-
 export function mountRecipe(root: HTMLElement, id: string, params: URLSearchParams): () => void {
+  const EDIT_HINT = editHint();
   const ac = new AbortController();
   const signal = ac.signal;
   root.innerHTML = `<div class="recipe-page loading"><p class="muted center">Loading…</p></div>`;
@@ -122,8 +131,15 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
       .map(([label, s]) => `${label} ${minutes(s as number)}`)
       .join(" · ");
     const text = [stars(r.rating), minutes(totalSeconds(r)), servingsText(config)].filter(Boolean).join(" · ");
+    const total = totalSeconds(r);
+    const short = [
+      r.rating && `${r.rating}★`,
+      total != null && shortMinutes(total),
+      config?.servings != null && `${quantity(config.servings)} srv`,
+    ].filter(Boolean).join(" · ");
     setHeaderInfo({
-      text: text || "No rating or times",
+      text: [r.is_archived && "Archived", text || "No rating or times"].filter(Boolean).join(" · "),
+      short: [r.is_archived && "Archived", short || "No times"].filter(Boolean).join(" · "),
       icon: "schedule",
       tone: "accent",
       title: [breakdown, `${EDIT_HINT} the rating and times`].filter(Boolean).join("\n"),
@@ -148,20 +164,22 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
     pop.close();
     document.title = `${r.name} · Recipe Book`;
     const scroll = [".ingredients-pane", ".recipe-body"].map((s) => root.querySelector(s)?.scrollTop ?? 0);
+    const pageScroll = window.scrollY; // the narrow layout scrolls the document
     root.innerHTML = `
       <div class="recipe-page">
         <aside class="ingredients-pane" aria-label="Ingredients">
           <div class="pane-heading">
             <h2>Ingredients</h2>
-            <span class="hint">Click to check off<br>Right-click to edit</span>
+            <span class="hint">${clickWord()} to check off<br>${EDIT_HINT}</span>
           </div>
           <ul class="ingredient-list" data-list="lines"></ul>
         </aside>
         <article class="recipe-main">
           <header class="recipe-header editable" data-edit="header" title="${EDIT_HINT}">
-            <h1 class="recipe-name">${esc(r.name)}</h1>
+            <h1 class="recipe-name">${esc(r.name)}${r.is_archived ? ` <span class="archived-pill">Archived</span>` : ""}</h1>
             ${r.description ? `<p class="recipe-desc">${esc(r.description)}</p>` : ""}
           </header>
+          ${r.image_url ? `<div class="recipe-hero" aria-label="Recipe photo"><img src="${esc(r.image_url)}" alt=""></div>` : ""}
           <div class="recipe-body">
             <section class="recipe-section" aria-label="Instructions">
               <h2 class="section-title">Instructions</h2>
@@ -184,12 +202,17 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
                  title="Choose a configuration · ${EDIT_HINT}">
               ${icon("tune", "icon-tertiary")}<span class="config-name"></span>
             </button>
+            <button type="button" class="button archive-button" aria-label="${r.is_archived ? "Restore" : "Archive"}"
+                    title="${r.is_archived ? "Bring it back into search" : "Hide it from search; Show archived still finds it"}">
+              ${icon(r.is_archived ? "unarchive" : "archive")}<span class="archive-label">${r.is_archived ? "Restore" : "Archive"}</span>
+            </button>
           </footer>
         </article>
       </div>`;
     root.append(pop.el);
     showConfigRows();
     [".ingredients-pane", ".recipe-body"].forEach((s, i) => (root.querySelector(s)!.scrollTop = scroll[i]));
+    window.scrollTo(0, pageScroll);
   }
 
   /** Show the recipe a save answered with; `configId` picks the configuration to show. */
@@ -201,6 +224,21 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
     else p.delete("config");
     replaceHash(recipeHash(r.id, p));
     render();
+  }
+
+  /** Archive an active recipe (after asking), or restore an archived one. */
+  async function toggleArchived(button: HTMLButtonElement) {
+    const archive = !r.is_archived;
+    if (archive && !window.confirm(`Archive “${r.name}”? It will be hidden from search; you can restore it from Show archived.`)) return;
+    button.disabled = true;
+    try {
+      apply(await api.patchRecipe(r.id, { is_archived: archive }));
+      invalidateTags(); // restoring may bring back archived tags and ingredients
+      invalidateIngredients();
+    } catch (err) {
+      button.disabled = false;
+      window.alert(`Could not ${archive ? "archive" : "restore"} the recipe: ${(err as Error).message}`);
+    }
   }
 
   function selectConfig(configId: string) {
@@ -263,8 +301,14 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
     openEditor({
       host,
       title: "Tags",
-      fields: edit.tagFields(categories, r),
-      save: async (form) => apply(await api.patchRecipe(r.id, edit.readTags(form))),
+      fields: edit.tagFields(r),
+      setup: (form, s) => edit.setupTags(form, categories, r, s),
+      save: async (form) => {
+        const patch = edit.readTags(form);
+        const saved = await api.patchRecipe(r.id, patch);
+        if (patch.new_tags) invalidateTags();
+        apply(saved);
+      },
     });
   }
 
@@ -463,6 +507,8 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
           <div class="menu">${r.sources.map(sourceLink).join("")}</div>`, "above");
       } else if (target.closest(".config-button")) {
         configMenu();
+      } else if (target.closest(".archive-button")) {
+        void toggleArchived(target.closest<HTMLButtonElement>(".archive-button")!);
       }
     }, opts);
 

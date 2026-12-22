@@ -82,7 +82,7 @@ def test_round_trip(make_db, assets, tmp_path):
     archive = tmp_path / "backup.zip"
 
     manifest = backup.create_backup(src, archive)
-    assert manifest["schema_revision"] == "0004"
+    assert manifest["schema_revision"] == "0005"
     assert manifest["tables"]["recipe"]["rows"] == 1
     assert len(manifest["files"]) == 2
     assert backup.verify_backup(archive) == manifest
@@ -90,7 +90,7 @@ def test_round_trip(make_db, assets, tmp_path):
     restored_assets = tmp_path / "restored-assets"
     dst = make_db("backup_dst")  # no schema at all
     result = backup.restore_backup(dst, archive, asset_root=restored_assets)
-    assert result["upgraded_to"] == "0004"
+    assert result["upgraded_to"] == "0005"
     assert result["files_written"] == 2
 
     assert _dump(dst) == _dump(src)
@@ -134,7 +134,7 @@ def test_restore_upgrades_an_older_backup(make_db, assets, tmp_path):
 
     dst = make_db("backup_dst", "head")
     result = backup.restore_backup(dst, archive, replace=True)
-    assert (result["schema_revision"], result["upgraded_to"]) == ("0002", "0004")
+    assert (result["schema_revision"], result["upgraded_to"]) == ("0002", "0005")
     with dst.connect() as conn:
         assert conn.scalar(text("SELECT name FROM recipe")) == "Toast"
         assert conn.scalar(text("SELECT count(*) FROM unit WHERE name = 'jar'")) == 1  # added by 0003

@@ -4,6 +4,7 @@ import { api, onUnauthorized } from "./api";
 import { $, esc } from "./dom";
 import { initHeader, setActiveTab, setLoggedIn } from "./header";
 import { isCatalogKind, parseHash, replaceHash } from "./router";
+import { initLongPress } from "./touch";
 import { mountCatalog } from "./views/catalog";
 import { mountLogin, safeNext } from "./views/login";
 import { mountRecipe } from "./views/recipe";
@@ -16,6 +17,7 @@ let loggedIn = false;
 function render() {
   unmount();
   unmount = () => {};
+  window.scrollTo(0, 0); // the narrow layout scrolls the document; each page starts at its top
   const route = parseHash();
   document.body.dataset.view = route.view;
   setActiveTab(route.view);
@@ -51,6 +53,7 @@ function toLogin() {
 }
 
 initHeader();
+initLongPress();
 onUnauthorized(toLogin);
 
 $("#logout").addEventListener("click", async () => {

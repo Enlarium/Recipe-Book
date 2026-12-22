@@ -12,9 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-TagCategoryName = Literal[
-    "Season", "Preparation time", "Cooking time", "Equipment", "Recipe category"
-]
+TagCategoryName = Literal["Season", "Equipment", "Recipe category"]
 
 
 class TagRef(BaseModel):

@@ -240,7 +240,7 @@ Ingredients and tags form trees through `parent_id`. The schema rejects only sel
 
 Seeded by migrations, so every database starts with them.
 
-**Tag categories** (`0002`): Ingredient, Season, Preparation time, Cooking time, Equipment, Rating, Recipe category.
+**Tag categories** (`0002`): Ingredient, Season, Equipment, Rating, Recipe category. `0005` dropped Preparation time and Cooking time, with their tags: times are stored as minutes on the recipe.
 
 **Units** (name, abbreviation):
 

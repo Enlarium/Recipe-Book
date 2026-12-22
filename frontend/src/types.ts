@@ -5,6 +5,7 @@ export interface Tag {
   name: string;
   category: string;
   parent_id: string | null;
+  is_archived: boolean;
 }
 
 export interface TagCategory {
@@ -23,6 +24,8 @@ export interface RecipeSummary {
   resting_time_seconds: number | null;
   tags: Tag[];
   image_url: string | null;
+  /** Archived recipes only show up when searching with archived=1. */
+  is_archived: boolean;
 }
 
 export interface SearchResults {
@@ -97,6 +100,10 @@ export interface RecipePatch {
   resting_time_seconds?: number | null;
   default_configuration_id?: string;
   tag_ids?: string[];
+  /** Tags to add by name: an existing one is used, an archived one revived, else created. */
+  new_tags?: { category: string; name: string }[];
+  /** Archive (true) or restore (false). */
+  is_archived?: boolean;
 }
 
 /** An existing ingredient by id, or a name (an unknown name creates it). */
@@ -130,6 +137,19 @@ export interface NewConfigurationInput extends ConfigurationInput {
 
 // --- Catalog (the list tabs) -----------------------------------------------------
 
+/** What deleting an item does: removes it, archives it (only archived recipes
+ *  or children use it), or null when it is in use and cannot be deleted. */
+export type Removal = "delete" | "archive" | null;
+
+export interface RestoreResult {
+  restored: number;
+}
+
+export interface DeleteResult {
+  deleted: number;
+  archived: number;
+}
+
 export interface IngredientDetail {
   id: string;
   name: string;
@@ -138,6 +158,10 @@ export interface IngredientDetail {
   parent: string | null;
   aliases: string[];
   recipe_count: number;
+  removal: Removal;
+  is_archived: boolean;
+  /** Create New brought back an archived ingredient of the same name. */
+  revived: boolean;
 }
 
 export interface IngredientInput {
@@ -149,6 +173,7 @@ export interface IngredientInput {
 
 export interface UnitDetail extends Unit {
   recipe_count: number;
+  removal: Removal;
 }
 
 export interface UnitInput {
@@ -160,6 +185,9 @@ export interface UnitInput {
 export interface TagDetail extends Tag {
   description: string | null;
   recipe_count: number;
+  removal: Removal;
+  /** Create New brought back an archived tag of the same name. */
+  revived: boolean;
 }
 
 export interface TagInput {

@@ -35,7 +35,10 @@ from .schemas import (
     IngredientOut,
     InstructionsIn,
     LineIn,
+    DeleteIn,
+    DeleteOut,
     MergeIn,
+    RestoreOut,
     NewConfigurationIn,
     NewRecipeIn,
     NewTagIn,
@@ -125,6 +128,7 @@ def search_recipes(
     time: Annotated[list[str], Query()] = [],
     unit: IdList = [],
     seed: Annotated[str | None, Query(max_length=64)] = None,
+    archived: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
@@ -132,7 +136,8 @@ def search_recipes(
     order that stays the same for that seed, so pages don't overlap.
 
     ``time`` is a total-time range in minutes, ``low-high``, ``low-`` or
-    ``-high``; a recipe matches if it falls in any of them."""
+    ``-high``; a recipe matches if it falls in any of them. ``archived``
+    searches the archived recipes instead of the active ones."""
     criteria = repository.SearchCriteria(
         query=q,
         tag_ids=tag,
@@ -143,6 +148,7 @@ def search_recipes(
         max_total_minutes=max_minutes,
         time_ranges=[_time_range(t) for t in time],
         unit_ids=unit,
+        archived_only=archived,
     )
     recipes = repository.search_recipes(session, criteria, seed=seed, limit=limit, offset=offset)
     total = repository.count_recipes(session, criteria)
@@ -288,7 +294,7 @@ def create_recipe(session: SessionDep, body: NewRecipeIn):
 @api.patch("/recipes/{recipe_id}", response_model=RecipeDetail)
 def edit_recipe(session: SessionDep, recipe_id: uuid.UUID, body: RecipePatch):
     recipe = _recipe(session, recipe_id)
-    fields = {k: getattr(body, k) for k in body.model_fields_set if k != "tag_ids"}
+    fields = {k: getattr(body, k) for k in body.model_fields_set if k not in ("tag_ids", "new_tags", "is_archived")}
     default_id = fields.get("default_configuration_id")
     if default_id is not None and default_id not in {c.id for c in recipe.configurations}:
         raise HTTPException(status_code=422, detail="The default configuration must belong to this recipe")
@@ -297,7 +303,13 @@ def edit_recipe(session: SessionDep, recipe_id: uuid.UUID, body: RecipePatch):
         if fields:
             repository.update_recipe(session, recipe_id, **fields)
         if body.tag_ids is not None:
-            repository.set_recipe_tags(session, recipe_id, body.tag_ids)
+            new = [repository.tag_for_name(session, t.category, t.name).id for t in body.new_tags or ()]
+            repository.set_recipe_tags(session, recipe_id, [*body.tag_ids, *new])
+        if body.is_archived is not None and body.is_archived != recipe.is_archived:
+            if body.is_archived:
+                repository.archive_recipe(session, recipe_id)
+            else:
+                repository.unarchive_recipe(session, recipe_id)
 
     return _write(session, recipe_id, change)
 
@@ -363,8 +375,10 @@ def list_units(session: SessionDep):
 
 
 @api.get("/tags", response_model=list[TagCategoryOut])
-def list_tags(session: SessionDep):
-    tags = repository.list_tags(session)
+def list_tags(session: SessionDep, include_archived: bool = False):
+    """Every tag by category. Archived tags only with ``include_archived``
+    (each says ``is_archived``), for naming them in an archived search."""
+    tags = repository.list_tags(session, include_archived=include_archived)
     return [
         TagCategoryOut(
             name=c.name,
@@ -414,17 +428,43 @@ def _commit(session: Session, change):
 
 def _ingredient_out(session: Session, ingredient_id: uuid.UUID) -> IngredientDetailOut:
     ingredient = repository.get_ingredients(session, [ingredient_id])[0]
-    return IngredientDetailOut.of(ingredient, repository.ingredient_recipe_counts(session))
+    return IngredientDetailOut.of(
+        ingredient,
+        repository.ingredient_recipe_counts(session, archived=ingredient.is_archived),
+        repository.ingredient_removals(session, [ingredient_id]),
+    )
 
 
 @manage.get("/ingredients", response_model=list[IngredientDetailOut])
-def manage_ingredients(session: SessionDep):
-    counts = repository.ingredient_recipe_counts(session)
-    return [IngredientDetailOut.of(i, counts) for i in repository.list_ingredients(session)]
+def manage_ingredients(session: SessionDep, archived: bool = False):
+    """The active ingredients, or with ``archived`` the archived ones; their
+    ``recipe_count`` then counts archived recipes."""
+    counts = repository.ingredient_recipe_counts(session, archived=archived)
+    removals = repository.ingredient_removals(session)
+    return [IngredientDetailOut.of(i, counts, removals) for i in repository.list_ingredients(session, archived=archived)]
 
 
 @manage.post("/ingredients", response_model=IngredientDetailOut, status_code=201)
-def create_ingredient(session: SessionDep, body: IngredientIn):
+def create_ingredient(session: SessionDep, body: IngredientIn, response: Response):
+    """Create an ingredient, or bring back the archived one with that name
+    (200, ``revived``)."""
+    archived = repository.archived_ingredient_named(session, body.name)
+    if archived is not None:
+        archived_id = archived.id
+        _commit(
+            session,
+            lambda: repository.revive_ingredient(
+                session,
+                archived,
+                name=body.name,
+                description=body.description,
+                parent_id=body.parent_id,
+                aliases=body.aliases,
+            ),
+        )
+        response.status_code = 200
+        return _ingredient_out(session, archived_id).model_copy(update={"revived": True})
+
     def change():
         ingredient = repository.create_ingredient(session, body.name)
         # The update checks the parent and sets the aliases.
@@ -463,16 +503,30 @@ def merge_ingredients(session: SessionDep, body: MergeIn):
     return _ingredient_out(session, body.keep_id)
 
 
+@manage.post("/ingredients/restore", response_model=RestoreOut)
+def restore_ingredients(session: SessionDep, body: DeleteIn):
+    """Unarchive ingredients."""
+    return RestoreOut(restored=_commit(session, lambda: repository.restore_ingredients(session, body.ids)))
+
+
+@manage.post("/ingredients/delete", response_model=DeleteOut)
+def delete_ingredients(session: SessionDep, body: DeleteIn):
+    """Delete unused ingredients; archive those only archived recipes use. All or nothing."""
+    return _commit(session, lambda: repository.delete_ingredients(session, body.ids))
+
+
 def _unit_out(session: Session, unit) -> UnitDetailOut:
     count = repository.unit_recipe_counts(session).get(unit.id, 0)
-    return UnitDetailOut(**UnitOut.of(unit).model_dump(), recipe_count=count)
+    removal = repository.unit_removals(session, [unit.id]).get(unit.id)
+    return UnitDetailOut(**UnitOut.of(unit).model_dump(), recipe_count=count, removal=removal)
 
 
 @manage.get("/units", response_model=list[UnitDetailOut])
 def manage_units(session: SessionDep):
     counts = repository.unit_recipe_counts(session)
+    removals = repository.unit_removals(session)
     return [
-        UnitDetailOut(**UnitOut.of(u).model_dump(), recipe_count=counts.get(u.id, 0))
+        UnitDetailOut(**UnitOut.of(u).model_dump(), recipe_count=counts.get(u.id, 0), removal=removals.get(u.id))
         for u in repository.list_units(session)
     ]
 
@@ -494,6 +548,12 @@ def edit_unit(session: SessionDep, unit_id: uuid.UUID, body: UnitIn):
     return _unit_out(session, unit)
 
 
+@manage.post("/units/delete", response_model=DeleteOut)
+def delete_units(session: SessionDep, body: DeleteIn):
+    """Delete units no recipe uses, archived recipes included. All or nothing."""
+    return _commit(session, lambda: repository.delete_units(session, body.ids))
+
+
 def _category(session: Session, name: str):
     category = repository.get_tag_category(session, name)
     if category is None:
@@ -502,19 +562,39 @@ def _category(session: Session, name: str):
 
 
 def _tag_out(session: Session, tag) -> TagDetailOut:
-    return TagDetailOut.of_counted(tag, repository.tag_recipe_counts(session))
+    return TagDetailOut.of_counted(
+        tag, repository.tag_recipe_counts(session, archived=tag.is_archived), repository.tag_removals(session, [tag.id])
+    )
 
 
 @manage.get("/tags", response_model=list[TagDetailOut])
-def manage_tags(session: SessionDep, category: str):
+def manage_tags(session: SessionDep, category: str, archived: bool = False):
+    """One category's active tags, or with ``archived`` its archived ones."""
     category_id = _category(session, category).id
-    counts = repository.tag_recipe_counts(session)
-    return [TagDetailOut.of_counted(t, counts) for t in repository.list_tags(session) if t.category_id == category_id]
+    counts = repository.tag_recipe_counts(session, archived=archived)
+    removals = repository.tag_removals(session)
+    return [
+        TagDetailOut.of_counted(t, counts, removals)
+        for t in repository.list_tags(session, archived_only=archived)
+        if t.category_id == category_id
+    ]
 
 
 @manage.post("/tags", response_model=TagDetailOut, status_code=201)
-def create_tag(session: SessionDep, body: NewTagIn):
+def create_tag(session: SessionDep, body: NewTagIn, response: Response):
+    """Create a tag, or bring back the archived one with that name in the
+    category (200, ``revived``)."""
     category = _category(session, body.category)
+    archived = repository.archived_tag_named(session, category.id, body.name)
+    if archived is not None:
+        tag = _commit(
+            session,
+            lambda: repository.revive_tag(
+                session, archived, name=body.name, description=body.description, parent_id=body.parent_id
+            ),
+        )
+        response.status_code = 200
+        return _tag_out(session, tag).model_copy(update={"revived": True})
 
     def change():
         tag = repository.create_tag(session, body.name, category.id, description=body.description)
@@ -536,6 +616,18 @@ def edit_tag(session: SessionDep, tag_id: uuid.UUID, body: TagIn):
         ),
     )
     return _tag_out(session, tag)
+
+
+@manage.post("/tags/restore", response_model=RestoreOut)
+def restore_tags(session: SessionDep, body: DeleteIn):
+    """Unarchive tags."""
+    return RestoreOut(restored=_commit(session, lambda: repository.restore_tags(session, body.ids)))
+
+
+@manage.post("/tags/delete", response_model=DeleteOut)
+def delete_tags(session: SessionDep, body: DeleteIn):
+    """Delete unused tags; archive those only archived recipes use. All or nothing."""
+    return _commit(session, lambda: repository.delete_tags(session, body.ids))
 
 
 api.include_router(manage)

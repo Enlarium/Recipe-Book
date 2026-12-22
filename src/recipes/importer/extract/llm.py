@@ -59,7 +59,7 @@ class LLMConfiguration(BaseModel):
 
 
 class LLMTag(BaseModel):
-    category: Literal["Season", "Preparation time", "Cooking time", "Equipment", "Recipe category"]
+    category: Literal["Season", "Equipment", "Recipe category"]
     name: str
 
 
@@ -95,8 +95,8 @@ Data model:
 - ingredient: the plain ingredient name, singular or plural as written, without quantity, unit or preparation ("chicken thighs", "garam masala"). preparation: cutting or cooking state ("minced", "halved along the bone"). notes: anything else on the line ("optional", "to taste", "about 3/4 cup", "Note 1").
 - quantity: a number (decimals for fractions: 1 1/2 -> 1.5). For a range use the low end and put the range in notes. Use null when no amount is given.
 - unit: exactly one of these abbreviations, or null: {", ".join(sorted(CANONICAL_UNITS))}. Use "pc" for counted items ("3 eggs"). When the source gives both metric and imperial amounts, keep the one listed first and put the other in notes. If a unit is not on the list, use null and put the unit in notes.
-- Times: prep_minutes, cook_minutes, rest_minutes only when the source gives a specific time. For vague times ("Less than 30 mins", "Over 2 hours") use null and add a tag in the "Preparation time" or "Cooking time" category instead.
-- Tags: only these categories: Season (e.g. "Christmas", "Summer"), Preparation time, Cooking time, Equipment (e.g. "Slow cooker", "Dutch oven", "Grill"), Recipe category (e.g. "Main dish", "Soup", "Dessert", "Side dish", "Salad", "Sauce"). Prefer names from the existing tag list in the request. Do not tag the star rating of a web page.
+- Times: prep_minutes, cook_minutes, rest_minutes only when the source gives a specific time. For vague times ("Less than 30 mins", "Over 2 hours") use null.
+- Tags: only these categories: Season (e.g. "Christmas", "Summer"), Equipment (e.g. "Slow cooker", "Dutch oven", "Grill"), Recipe category (e.g. "Main dish", "Soup", "Dessert", "Side dish", "Salad", "Sauce"). Prefer names from the existing tag list in the request. Do not tag the star rating of a web page.
 - description: one or two sentences that describe the dish when the source has them. notes: tips, make-ahead, storage and variation notes from the source, kept short.
 
 A single file may hold several recipes (a dish and its sauce, several pages of a cookbook). Return each as its own recipe. A file that is not a recipe (a calorie table, a list of meal ideas, a link) gets is_recipe = false and an empty recipes list.

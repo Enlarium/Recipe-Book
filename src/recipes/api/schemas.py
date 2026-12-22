@@ -31,10 +31,13 @@ class TagOut(BaseModel):
     name: str
     category: str
     parent_id: uuid.UUID | None = None
+    is_archived: bool = False
 
     @classmethod
     def of(cls, tag: Tag) -> "TagOut":
-        return cls(id=tag.id, name=tag.name, category=tag.category.name, parent_id=tag.parent_id)
+        return cls(
+            id=tag.id, name=tag.name, category=tag.category.name, parent_id=tag.parent_id, is_archived=tag.is_archived
+        )
 
 
 class TagCategoryOut(BaseModel):
@@ -53,6 +56,8 @@ class RecipeSummary(BaseModel):
     resting_time_seconds: int | None
     tags: list[TagOut]
     image_url: str | None = None
+    #: Archived recipes are hidden from search unless asked for (``archived=1``).
+    is_archived: bool = False
 
     @classmethod
     def of(cls, r: Recipe, image_id: uuid.UUID | None = None) -> "RecipeSummary":
@@ -66,6 +71,7 @@ class RecipeSummary(BaseModel):
             cooking_time_seconds=r.cooking_time_seconds,
             resting_time_seconds=r.resting_time_seconds,
             tags=[TagOut.of(t) for t in r.tags],
+            is_archived=r.is_archived,
         )
 
 
@@ -229,6 +235,14 @@ class NewRecipeIn(_In):
     name: Name
 
 
+class TagNameIn(_In):
+    """A tag by category and name: an existing one (ignoring case) is used,
+    an archived one is revived, otherwise it is created."""
+
+    category: Name
+    name: Name
+
+
 class RecipePatch(_In):
     """Recipe fields to change; fields left out keep their value."""
 
@@ -241,12 +255,18 @@ class RecipePatch(_In):
     resting_time_seconds: Seconds | None = None
     default_configuration_id: uuid.UUID | None = None
     tag_ids: list[uuid.UUID] | None = None
+    #: Tags to add by name, alongside ``tag_ids`` (which must then be given).
+    new_tags: list[TagNameIn] | None = None
+    #: Archive (true) or restore (false) the recipe.
+    is_archived: bool | None = None
 
     @model_validator(mode="after")
     def _required_stay_set(self):
-        for name in ("name", "default_configuration_id", "tag_ids"):
+        for name in ("name", "default_configuration_id", "tag_ids", "is_archived"):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null")
+        if self.new_tags and self.tag_ids is None:
+            raise ValueError("new_tags needs tag_ids")
         return self
 
 
@@ -299,6 +319,9 @@ class NewConfigurationIn(ConfigurationIn):
 UnitTypeName = Literal["mass", "volume", "count", "length", "temperature", "other"]
 
 
+Removal = Literal["delete", "archive"] | None
+
+
 class IngredientDetailOut(BaseModel):
     id: uuid.UUID
     name: str
@@ -307,9 +330,17 @@ class IngredientDetailOut(BaseModel):
     parent: str | None
     aliases: list[str]
     recipe_count: int
+    #: What deleting it from the list does: "delete", "archive" (only archived
+    #: recipes or children use it), or null (in use, so it cannot be deleted).
+    removal: Removal
+    is_archived: bool = False
+    #: True when Create New brought back an archived ingredient of that name.
+    revived: bool = False
 
     @classmethod
-    def of(cls, i: Ingredient, counts: dict[uuid.UUID, int]) -> "IngredientDetailOut":
+    def of(
+        cls, i: Ingredient, counts: dict[uuid.UUID, int], removals: dict[uuid.UUID, str | None]
+    ) -> "IngredientDetailOut":
         return cls(
             id=i.id,
             name=i.name,
@@ -318,20 +349,35 @@ class IngredientDetailOut(BaseModel):
             parent=i.parent.name if i.parent else None,
             aliases=[a.alias for a in i.aliases],
             recipe_count=counts.get(i.id, 0),
+            removal=removals.get(i.id),
+            is_archived=i.is_archived,
         )
 
 
 class UnitDetailOut(UnitOut):
     recipe_count: int
+    #: "delete", or null when any recipe (archived ones too) uses it.
+    removal: Removal
 
 
 class TagDetailOut(TagOut):
     description: str | None
     recipe_count: int
+    #: As for ingredients.
+    removal: Removal
+    #: True when Create New brought back an archived tag of that name.
+    revived: bool = False
 
     @classmethod
-    def of_counted(cls, tag: Tag, counts: dict[uuid.UUID, int]) -> "TagDetailOut":
-        return cls(**TagOut.of(tag).model_dump(), description=tag.description, recipe_count=counts.get(tag.id, 0))
+    def of_counted(
+        cls, tag: Tag, counts: dict[uuid.UUID, int], removals: dict[uuid.UUID, str | None]
+    ) -> "TagDetailOut":
+        return cls(
+            **TagOut.of(tag).model_dump(),
+            description=tag.description,
+            recipe_count=counts.get(tag.id, 0),
+            removal=removals.get(tag.id),
+        )
 
 
 class IngredientIn(_In):
@@ -344,6 +390,19 @@ class IngredientIn(_In):
 class MergeIn(_In):
     keep_id: uuid.UUID
     merge_ids: Annotated[list[uuid.UUID], Field(min_length=1)]
+
+
+class DeleteIn(_In):
+    ids: Annotated[list[uuid.UUID], Field(min_length=1)]
+
+
+class RestoreOut(BaseModel):
+    restored: int
+
+
+class DeleteOut(BaseModel):
+    deleted: int
+    archived: int
 
 
 class UnitIn(_In):

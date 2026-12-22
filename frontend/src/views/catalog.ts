@@ -3,8 +3,21 @@
 // card per item with the number of recipes that use it.
 //
 // Clicking a card opens the recipe search filtered by that item. Right-click
-// edits it in place (Shift+right-click keeps the browser menu). On the
-// Ingredients tab, cards can be selected and merged into one.
+// edits it in place (Shift+right-click keeps the browser menu). Cards can be
+// ticked and deleted; on the Ingredients tab they can also be merged into one.
+//
+// Deleting only removes what nothing uses. An ingredient or tag that only
+// archived recipes (or archived children) use is archived instead, so those
+// recipes stay whole; anything in active use cannot be deleted. The server
+// says which applies to each item (`removal`) and checks again on delete.
+//
+// Narrow screens (interface/*_mobile): the search, sort and New in one row
+// over the list; Select shows the tick boxes, which a wide screen shows on hover.
+//
+// "Show archived" (`archived=1` in the URL; not on Units, which are never
+// archived) lists the archived items instead, counted by archived recipes,
+// where they can be restored. Create New with an archived item's name brings
+// that item back rather than making a new one.
 //
 // The whole list is loaded once and filtered and sorted here; `q` and `sort`
 // live in the URL so reloading or going back keeps them.
@@ -17,7 +30,10 @@ import { icon, type IconName } from "../icons";
 import { invalidateIngredients, invalidateTags, invalidateUnits } from "../lookups";
 import { createPopover } from "../popover";
 import { type CatalogKind, listHash, replaceHash, searchHash } from "../router";
-import type { IngredientDetail, IngredientInput, TagDetail, TagInput, UnitDetail, UnitInput } from "../types";
+import { clickWord, editHintLower, revealTop } from "../touch";
+import type {
+  DeleteResult, IngredientDetail, IngredientInput, Removal, RestoreResult, TagDetail, TagInput, UnitDetail, UnitInput,
+} from "../types";
 import { input, textarea } from "./recipe-edit";
 
 type Sort = "alpha" | "count";
@@ -26,13 +42,17 @@ interface Item {
   id: string;
   name: string;
   recipe_count: number;
+  removal: Removal;
+  /** Set on what create answers when it brought back an archived item. */
+  revived?: boolean;
 }
 
 /** What differs between the tabs. */
 interface CatalogConfig<T extends Item, In> {
   /** "ingredient" / "ingredients", for labels and the header pill. */
   noun: [string, string];
-  load(): Promise<T[]>;
+  /** The active items, or (archived) the archived ones. */
+  load(archived: boolean): Promise<T[]>;
   /** Text the search box matches, besides the name. */
   searchText?(item: T): string;
   /** Markup before the name: an icon, a badge, or nothing. */
@@ -44,10 +64,14 @@ interface CatalogConfig<T extends Item, In> {
   read(form: HTMLFormElement, all: T[], item: T | null): In;
   /** Wire up the editor's fields; listeners should use `signal`. */
   setup?(form: HTMLFormElement, signal: AbortSignal): void;
-  create(input: In): Promise<unknown>;
+  create(input: In): Promise<T>;
   update(id: string, input: In): Promise<unknown>;
   /** The Ingredients tab: select cards and merge them. */
   merge?(keepId: string, mergeIds: string[]): Promise<unknown>;
+  /** Delete (or archive) the selected items; all or nothing. */
+  remove(ids: string[]): Promise<DeleteResult>;
+  /** Unarchive; absent on Units, which are never archived. */
+  restore?(ids: string[]): Promise<RestoreResult>;
   /** Forget what other pages cached about these items (lookups.ts), after any change. */
   invalidate(): void;
 }
@@ -117,7 +141,7 @@ function readAliases(form: HTMLFormElement, name: string, all: IngredientDetail[
 
 const ingredients: CatalogConfig<IngredientDetail, IngredientInput> = {
   noun: ["ingredient", "ingredients"],
-  load: api.manageIngredients,
+  load: (archived) => api.manageIngredients(archived),
   searchText: (i) => i.aliases.join(" "),
   subtitle: (i) =>
     [i.parent && `in ${i.parent}`, i.aliases.length && `also ${i.aliases.join(", ")}`, i.description]
@@ -151,6 +175,8 @@ const ingredients: CatalogConfig<IngredientDetail, IngredientInput> = {
   create: api.createIngredient,
   update: api.updateIngredient,
   merge: api.mergeIngredients,
+  remove: api.deleteIngredients,
+  restore: api.restoreIngredients,
   invalidate: invalidateIngredients,
 };
 
@@ -161,7 +187,7 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const units: CatalogConfig<UnitDetail, UnitInput> = {
   noun: ["unit", "units"],
-  load: api.manageUnits,
+  load: () => api.manageUnits(),
   searchText: (u) => `${u.abbreviation} ${u.unit_type}`,
   lead: (u) => `<span class="unit-badge">${esc(u.abbreviation)}</span>`,
   subtitle: (u) => capitalize(u.unit_type),
@@ -182,6 +208,7 @@ const units: CatalogConfig<UnitDetail, UnitInput> = {
   }),
   create: api.createUnit,
   update: api.updateUnit,
+  remove: api.deleteUnits,
   invalidate: invalidateUnits,
 };
 
@@ -190,7 +217,7 @@ const units: CatalogConfig<UnitDetail, UnitInput> = {
 function tags(category: string, noun: [string, string], iconName: IconName): CatalogConfig<TagDetail, TagInput> {
   return {
     noun,
-    load: () => api.manageTags(category),
+    load: (archived) => api.manageTags(category, archived),
     lead: () => `<span class="entity-icon">${icon(iconName)}</span>`,
     subtitle: (t) => t.description ?? "",
     filter: (t) => new URLSearchParams({ tag: t.id }),
@@ -210,6 +237,8 @@ function tags(category: string, noun: [string, string], iconName: IconName): Cat
     }),
     create: (body) => api.createTag(category, body),
     update: api.updateTag,
+    remove: api.deleteTags,
+    restore: api.restoreTags,
     invalidate: invalidateTags,
   };
 }
@@ -236,12 +265,13 @@ function mount<T extends Item, In>(
 
   let q = params.get("q") ?? "";
   let sort: Sort = params.get("sort") === "count" ? "count" : "alpha";
+  let archived = Boolean(cfg.restore) && params.get("archived") === "1";
   let items: T[] = [];
   const selected = new Set<string>();
   const [one, many] = cfg.noun;
 
   root.innerHTML = `
-    <div class="search-page catalog-page${cfg.merge ? " selectable" : ""}">
+    <div class="search-page catalog-page selectable">
       <aside class="sidebar" aria-label="${esc(capitalize(many))} search and sort">
         <div class="sidebar-filters">
           <div class="search-row">
@@ -253,11 +283,20 @@ function mount<T extends Item, In>(
             <button type="button" class="icon-button sort-button" aria-label="Sort options" aria-haspopup="menu">
               ${icon("sort", "icon-primary")}${icon("arrow_drop_down", "icon-small")}</button>
           </div>
-          <p class="hint catalog-hint">Click to see its recipes · right-click to edit${cfg.merge ? " · tick several to merge" : ""}</p>
+          <p class="hint catalog-hint"></p>
+          <div class="catalog-options">
+            ${cfg.restore ? `<label class="check archived-toggle"><input type="checkbox" ${archived ? "checked" : ""}>
+              <span>Show archived</span></label>` : ""}
+            <button type="button" class="button small select-toggle" aria-pressed="false">${icon("check")}<span>Select</span></button>
+          </div>
+          <p class="hint catalog-note" role="status" hidden></p>
         </div>
         <div class="sidebar-actions">
           ${cfg.merge ? `<button type="button" class="button merge-button" hidden>${icon("merge")}<span></span></button>` : ""}
-          <button type="button" class="button primary create-new">${icon("add")}<span>Create New</span></button>
+          ${cfg.restore ? `<button type="button" class="button restore-button" hidden>${icon("unarchive")}<span></span></button>` : ""}
+          <button type="button" class="button danger delete-button" hidden>${icon("delete")}<span></span></button>
+          <p class="hint catalog-note delete-reason" hidden></p>
+          <button type="button" class="button primary create-new">${icon("add")}<span class="label-long">Create New</span><span class="label-short">New</span></button>
         </div>
       </aside>
       <section class="results">
@@ -271,6 +310,11 @@ function mount<T extends Item, In>(
   const status = $<HTMLParagraphElement>(".results-status", root);
   const sortButton = $<HTMLButtonElement>(".sort-button", root);
   const mergeButton = cfg.merge ? $<HTMLButtonElement>(".merge-button", root) : null;
+  const deleteButton = $<HTMLButtonElement>(".delete-button", root);
+  const restoreButton = cfg.restore ? $<HTMLButtonElement>(".restore-button", root) : null;
+  const createButton = $<HTMLButtonElement>(".create-new", root);
+  const note = $<HTMLParagraphElement>(".catalog-note", root);
+  const page = $<HTMLElement>(".catalog-page", root);
   const pop = createPopover(root, ac.signal);
 
   // --- Rendering ------------------------------------------------------------------------
@@ -284,18 +328,26 @@ function mount<T extends Item, In>(
     return shown.sort(sort === "count" ? (a, b) => b.recipe_count - a.recipe_count || byName(a, b) : byName);
   }
 
+  /** The recipe search for an item: in the archived view, its archived recipes. */
+  function recipesOf(item: T): URLSearchParams {
+    const p = cfg.filter(item);
+    if (archived) p.set("archived", "1");
+    return p;
+  }
+
   function card(item: T): string {
     const sub = cfg.subtitle(item);
     return `<li class="entity" data-id="${esc(item.id)}">
-      ${cfg.merge ? `<label class="entity-select" title="Select to merge">
-        <input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? "checked" : ""} aria-label="Select ${esc(item.name)}"></label>` : ""}
-      <a class="result entity-card" href="${esc(searchHash(cfg.filter(item)))}">
+      <label class="entity-select" title="Select">
+        <input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? "checked" : ""} aria-label="Select ${esc(item.name)}"></label>
+      <a class="result entity-card" href="${esc(searchHash(recipesOf(item)))}">
         ${cfg.lead?.(item) ?? ""}
         <span class="entity-text">
           <span class="result-name">${esc(item.name)}</span>
           ${sub ? `<span class="entity-sub">${esc(sub)}</span>` : ""}
         </span>
-        <span class="count-badge">${esc(plural(item.recipe_count, ["recipe", "recipes"]))}</span>
+        ${archived ? `<span class="archived-pill">Archived</span>` : ""}
+        <span class="count-badge">${esc(plural(item.recipe_count, archived ? ["archived recipe", "archived recipes"] : ["recipe", "recipes"]))}</span>
       </a>
     </li>`;
   }
@@ -305,30 +357,80 @@ function mount<T extends Item, In>(
     const shown = visible();
     list.innerHTML = shown.map(card).join("");
     status.textContent = items.length === 0
-      ? `No ${many} yet.`
-      : shown.length === 0 ? `No ${many} match “${q.trim()}”.` : "";
-    setHeaderInfo({ text: plural(shown.length, cfg.noun) });
+      ? (archived ? `No archived ${many}.` : `No ${many} yet.`)
+      : shown.length === 0 ? `No ${archived ? "archived " : ""}${many} match “${q.trim()}”.` : "";
+    setHeaderInfo({ text: archived ? `${shown.length} archived ${shown.length === 1 ? one : many}` : plural(shown.length, cfg.noun) });
+    renderMode();
     renderSelection();
+  }
+
+  /** What differs between the active and the archived view. */
+  function renderMode() {
+    page.classList.toggle("archived-view", archived);
+    createButton.hidden = archived;
+    const ticks = archived ? "tick to restore or delete" : cfg.merge ? "tick to merge or delete" : "tick to delete";
+    $(".catalog-hint", root).textContent = `${clickWord()} to see its ${archived ? "archived " : ""}recipes · ${editHintLower()} · ${ticks}`;
   }
 
   function renderSelection() {
     for (const id of [...selected]) if (!items.some((i) => i.id === id)) selected.delete(id);
-    root.querySelector(".catalog-page")?.classList.toggle("selecting", selected.size > 0);
-    if (!mergeButton) return;
-    mergeButton.hidden = selected.size < 2;
-    $("span", mergeButton).textContent = `Merge selected (${selected.size})`;
+    root.querySelector(".catalog-page")?.classList.toggle("selecting", selected.size > 0 || selectMode);
+    if (mergeButton) {
+      mergeButton.hidden = archived || selected.size < 2;
+      $("span", mergeButton).textContent = `Merge selected (${selected.size})`;
+    }
+    if (restoreButton) {
+      restoreButton.hidden = !archived || selected.size === 0;
+      $("span", restoreButton).textContent = `Restore selected (${selected.size})`;
+    }
+    // Archived items are already archived: only an unused one can still go.
+    const blocked = (i: T) => (archived ? i.removal !== "delete" : i.removal === null);
+    const inUse = items.filter((i) => selected.has(i.id) && blocked(i)).map((i) => i.name);
+    deleteButton.hidden = selected.size === 0;
+    deleteButton.disabled = inUse.length > 0;
+    deleteButton.title = inUse.length ? `Still in use, so it cannot be deleted: ${inUse.join(", ")}` : "";
+    // Touch screens can't show the tooltip: the narrow layout prints it under the button.
+    const reason = $<HTMLElement>(".delete-reason", root);
+    reason.textContent = deleteButton.title;
+    reason.hidden = !deleteButton.title;
+    $("span", deleteButton).textContent = `Delete selected (${selected.size})`;
+  }
+
+  /** Narrow screens: tick boxes shown (there is no hover to reveal them). */
+  let selectMode = false;
+  const selectToggle = $<HTMLButtonElement>(".select-toggle", root);
+  on(selectToggle, "click", () => {
+    selectMode = !selectMode;
+    if (!selectMode) {
+      selected.clear();
+      list.querySelectorAll<HTMLInputElement>(".entity-select input").forEach((b) => (b.checked = false));
+    }
+    selectToggle.setAttribute("aria-pressed", String(selectMode));
+    $("span", selectToggle).textContent = selectMode ? "Done" : "Select";
+    renderSelection();
+  });
+
+  /** Show a new editor at the top of the list. */
+  function toListTop() {
+    const results = root.querySelector<HTMLElement>(".results")!;
+    results.scrollTop = 0;
+    revealTop(results);
   }
 
   function saveUrl() {
     const p = new URLSearchParams();
     if (q) p.set("q", q);
     if (sort !== "alpha") p.set("sort", sort);
+    if (archived) p.set("archived", "1");
     replaceHash(listHash(kind, p));
   }
 
   async function load() {
     try {
-      items = await cfg.load();
+      const showing = archived;
+      const loaded = await cfg.load(showing);
+      if (showing !== archived) return; // the view changed while loading
+      items = loaded;
       if (!ac.signal.aborted) render();
     } catch (err) {
       if (ac.signal.aborted) return;
@@ -370,17 +472,39 @@ function mount<T extends Item, In>(
 
   // --- Editing ---------------------------------------------------------------------------
 
-  function edit(item: T | null, host: HTMLElement) {
+  /** Flash a short message under the sidebar controls. */
+  let noteTimer = 0;
+  function showNote(message: string) {
+    note.textContent = message;
+    note.hidden = false;
+    window.clearTimeout(noteTimer);
+    noteTimer = window.setTimeout(() => (note.hidden = true), 6000);
+  }
+
+  async function edit(item: T | null, host: HTMLElement) {
+    // In the archived view, parents and names may also be active items.
+    let all = items;
+    if (archived) {
+      try {
+        all = [...items, ...(await cfg.load(false))];
+      } catch (err) {
+        showNote(`Could not load the ${many}: ${(err as Error).message}`);
+        return;
+      }
+    }
     openEditor({
       host,
       created: item === null,
       title: item ? `Edit ${item.name}` : `New ${one}`,
-      fields: cfg.fields(item, items),
+      fields: cfg.fields(item, all),
       setup: cfg.setup,
       async save(form) {
-        const body = cfg.read(form, items, item);
+        const body = cfg.read(form, all, item);
         if (item) await cfg.update(item.id, body);
-        else await cfg.create(body);
+        else {
+          const made = await cfg.create(body);
+          if (made.revived) showNote(`Restored the archived “${made.name}”.`);
+        }
         cfg.invalidate();
         await load(); // counts and parents may have changed elsewhere in the list
       },
@@ -394,18 +518,18 @@ function mount<T extends Item, In>(
     const item = items.find((i) => i.id === li?.dataset.id);
     if (!li || !item) return;
     e.preventDefault();
-    edit(item, li);
+    void edit(item, li);
   });
 
-  on($(".create-new", root), "click", () => {
+  on(createButton, "click", () => {
     const host = document.createElement("li");
     host.className = "entity new";
     list.prepend(host);
-    root.querySelector<HTMLElement>(".results")!.scrollTop = 0;
-    edit(null, host);
+    toListTop();
+    void edit(null, host);
   });
 
-  // --- Selecting and merging (Ingredients) ---------------------------------------------
+  // --- Selecting, deleting, and merging (Ingredients) -----------------------------------
 
   on(list, "change", (e) => {
     const box = e.target as HTMLInputElement;
@@ -424,13 +548,13 @@ function mount<T extends Item, In>(
       const host = document.createElement("li");
       host.className = "entity new";
       list.prepend(host);
-      root.querySelector<HTMLElement>(".results")!.scrollTop = 0;
+      toListTop();
       openEditor({
         host,
         created: true,
         title: `Merge ${chosen.length} ${many}`,
         fields: `
-          <fieldset class="tag-group merge-choices">
+          <fieldset class="choice-group merge-choices">
             <legend>Keep</legend>
             ${chosen.map((i) => `<label class="check"><input type="radio" name="keep" value="${esc(i.id)}"
               ${i === keep ? "checked" : ""}> <span>${esc(i.name)} <span class="muted">· ${esc(plural(i.recipe_count, ["recipe", "recipes"]))}</span></span></label>`).join("")}
@@ -448,10 +572,77 @@ function mount<T extends Item, In>(
     });
   }
 
+  on(deleteButton, "click", () => {
+    const chosen = items.filter((i) => selected.has(i.id));
+    if (chosen.length === 0 || chosen.some((i) => (archived ? i.removal !== "delete" : i.removal === null))) return;
+    const toArchive = chosen.filter((i) => !archived && i.removal === "archive");
+    const host = document.createElement("li");
+    host.className = "entity new";
+    list.prepend(host);
+    toListTop();
+    openEditor({
+      host,
+      created: true,
+      title: `Delete ${plural(chosen.length, cfg.noun)}?`,
+      fields: `
+        <ul class="delete-list">${chosen.map((i) => `<li>${esc(i.name)}${toArchive.includes(i)
+          ? ` <span class="muted">· archived instead</span>` : ""}</li>`).join("")}</ul>
+        ${toArchive.length ? `<p class="field-help muted">Only archived recipes use the ones marked “archived instead”: they leave
+          this list, and those recipes keep them.</p>` : ""}
+        <p class="field-help muted">This cannot be undone.</p>`,
+      submit: { label: "Delete", icon: "delete", danger: true },
+      async save() {
+        await cfg.remove(chosen.map((i) => i.id));
+        cfg.invalidate();
+        selected.clear();
+        await load();
+      },
+    });
+  });
+
+  // --- Archived items ----------------------------------------------------------------
+
+  const toggle = root.querySelector<HTMLInputElement>(".archived-toggle input");
+  if (toggle) {
+    on(toggle, "change", () => {
+      archived = toggle.checked;
+      closeEditor(false);
+      selected.clear();
+      items = [];
+      list.innerHTML = "";
+      status.textContent = "Loading…";
+      renderMode();
+      renderSelection();
+      saveUrl();
+      void load();
+    });
+  }
+
+  if (restoreButton && cfg.restore) {
+    const restore = cfg.restore;
+    on(restoreButton, "click", async () => {
+      const ids = items.filter((i) => selected.has(i.id)).map((i) => i.id);
+      if (!ids.length) return;
+      restoreButton.disabled = true;
+      try {
+        const { restored } = await restore(ids);
+        cfg.invalidate();
+        selected.clear();
+        showNote(`Restored ${plural(restored, cfg.noun)}.`);
+        await load();
+      } catch (err) {
+        showNote(`Could not restore: ${(err as Error).message}`);
+      } finally {
+        restoreButton.disabled = false;
+      }
+    });
+  }
+
   // --- Start -----------------------------------------------------------------------------
 
   saveUrl();
-  setHeaderInfo({ text: `Loading ${many}…` });
+  renderMode();
+  setHeaderInfo({ text: `Loading ${archived ? "archived " : ""}${many}…` });
   void load();
 
   return () => {

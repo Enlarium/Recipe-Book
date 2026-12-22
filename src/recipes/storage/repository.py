@@ -340,6 +340,8 @@ class SearchCriteria:
     time_ranges: Sequence[tuple[int | None, int | None]] = ()
     unit_ids: Sequence[uuid.UUID] = ()
     include_archived: bool = False
+    #: Only archived recipes (overrides ``include_archived``).
+    archived_only: bool = False
 
 
 def _uses_ingredient(ingredient_id: uuid.UUID, *, default_only: bool = False):
@@ -441,7 +443,9 @@ def _search_filters(session: Session, c: SearchCriteria) -> list:
             )
         )
 
-    if not c.include_archived:
+    if c.archived_only:
+        filters.append(Recipe.is_archived.is_(True))
+    elif not c.include_archived:
         filters.append(Recipe.is_archived.is_(False))
     return filters
 
@@ -556,7 +560,24 @@ def archive_recipe(session: Session, recipe_id: uuid.UUID) -> Recipe:
 
 
 def unarchive_recipe(session: Session, recipe_id: uuid.UUID) -> Recipe:
-    return update_archived(session, Recipe, recipe_id, False)
+    """Restore a recipe, and with it any archived ingredient or tag it uses:
+    they are in active use again, so they belong back on the lists. (Archiving
+    a recipe, the other way round, leaves its ingredients and tags alone.)"""
+    recipe = update_archived(session, Recipe, recipe_id, False)
+    ingredient_ids = select(ConfigurationIngredientOption.ingredient_id).join(
+        ConfigurationIngredientPosition, ConfigurationIngredientPosition.id == ConfigurationIngredientOption.position_id
+    ).join(
+        RecipeConfiguration, RecipeConfiguration.id == ConfigurationIngredientPosition.configuration_id
+    ).where(RecipeConfiguration.recipe_id == recipe_id)
+    session.execute(
+        update(Ingredient)
+        .where(Ingredient.id.in_(ingredient_ids), Ingredient.is_archived.is_(True))
+        .values(is_archived=False)
+    )
+    tag_ids = select(recipe_tag.c.tag_id).where(recipe_tag.c.recipe_id == recipe_id)
+    session.execute(update(Tag).where(Tag.id.in_(tag_ids), Tag.is_archived.is_(True)).values(is_archived=False))
+    session.flush()
+    return recipe
 
 
 def update_archived(session: Session, model, id_: uuid.UUID, archived: bool):
@@ -615,7 +636,13 @@ def ingredient_for_name(session: Session, name: str) -> Ingredient:
     name = name.strip()
     if not name:
         raise ValueError("An ingredient needs a name")
-    return resolve_ingredient(session, name) or create_ingredient(session, name)
+    found = resolve_ingredient(session, name)
+    if found is None:
+        return create_ingredient(session, name)
+    if found.is_archived:  # deleted from the list earlier; in use again, so show it again
+        found.is_archived = False
+        session.flush()
+    return found
 
 
 def search_ingredients(
@@ -718,15 +745,18 @@ def list_tag_categories(session: Session) -> list[TagCategory]:
     return list(session.scalars(select(TagCategory).order_by(TagCategory.name)))
 
 
-def list_tags(session: Session, *, include_archived: bool = False) -> list[Tag]:
-    """All tags, ordered by category name then tag name."""
+def list_tags(session: Session, *, include_archived: bool = False, archived_only: bool = False) -> list[Tag]:
+    """All tags, ordered by category name then tag name. Archived ones are
+    left out, unless ``include_archived``; ``archived_only`` lists just them."""
     stmt = (
         select(Tag)
         .join(Tag.category)
         .options(selectinload(Tag.category))
         .order_by(TagCategory.name, func.lower(Tag.name))
     )
-    if not include_archived:
+    if archived_only:
+        stmt = stmt.where(Tag.is_archived.is_(True))
+    elif not include_archived:
         stmt = stmt.where(Tag.is_archived.is_(False))
     return list(session.scalars(stmt))
 
@@ -796,49 +826,51 @@ def _rolled_up(pairs: Iterable[tuple[uuid.UUID, uuid.UUID]], parent_of: dict) ->
     return {item: len(ids) for item, ids in recipes.items()}
 
 
-def _recipe_option_pairs(column):
+def _recipe_option_pairs(column, archived: bool):
     return (
         select(RecipeConfiguration.recipe_id, column)
         .join(Recipe, Recipe.id == RecipeConfiguration.recipe_id)
         .join(ConfigurationIngredientPosition, ConfigurationIngredientPosition.configuration_id == RecipeConfiguration.id)
         .join(ConfigurationIngredientOption, ConfigurationIngredientOption.position_id == ConfigurationIngredientPosition.id)
-        .where(Recipe.is_archived.is_(False), column.is_not(None))
+        .where(Recipe.is_archived.is_(archived), column.is_not(None))
         .distinct()
     )
 
 
-def ingredient_recipe_counts(session: Session) -> dict[uuid.UUID, int]:
-    """Active recipes using each ingredient or one of its children, as any
-    option (the same rule as a required-ingredient search)."""
+def ingredient_recipe_counts(session: Session, *, archived: bool = False) -> dict[uuid.UUID, int]:
+    """Active (or, with ``archived``, archived) recipes using each ingredient
+    or one of its children, as any option (the same rule as a
+    required-ingredient search)."""
     parent_of = dict(session.execute(select(Ingredient.id, Ingredient.parent_id)).all())
-    pairs = session.execute(_recipe_option_pairs(ConfigurationIngredientOption.ingredient_id)).all()
+    pairs = session.execute(_recipe_option_pairs(ConfigurationIngredientOption.ingredient_id, archived)).all()
     return _rolled_up(pairs, parent_of)
 
 
-def unit_recipe_counts(session: Session) -> dict[uuid.UUID, int]:
-    """Active recipes using each unit somewhere in their ingredient lists."""
+def unit_recipe_counts(session: Session, *, archived: bool = False) -> dict[uuid.UUID, int]:
+    """Active (or archived) recipes using each unit somewhere in their ingredient lists."""
     counts: dict[uuid.UUID, int] = {}
-    for _, unit_id in session.execute(_recipe_option_pairs(ConfigurationIngredientOption.unit_id)):
+    for _, unit_id in session.execute(_recipe_option_pairs(ConfigurationIngredientOption.unit_id, archived)):
         counts[unit_id] = counts.get(unit_id, 0) + 1
     return counts
 
 
-def tag_recipe_counts(session: Session) -> dict[uuid.UUID, int]:
-    """Active recipes carrying each tag or one of its descendants."""
+def tag_recipe_counts(session: Session, *, archived: bool = False) -> dict[uuid.UUID, int]:
+    """Active (or archived) recipes carrying each tag or one of its descendants."""
     parent_of = dict(session.execute(select(Tag.id, Tag.parent_id)).all())
     pairs = session.execute(
         select(recipe_tag.c.recipe_id, recipe_tag.c.tag_id)
         .join(Recipe, Recipe.id == recipe_tag.c.recipe_id)
-        .where(Recipe.is_archived.is_(False))
+        .where(Recipe.is_archived.is_(archived))
     ).all()
     return _rolled_up(pairs, parent_of)
 
 
-def list_ingredients(session: Session) -> list[Ingredient]:
-    """Every active ingredient with its parent and aliases loaded."""
+def list_ingredients(session: Session, *, archived: bool = False) -> list[Ingredient]:
+    """Every active (or, with ``archived``, every archived) ingredient with
+    its parent and aliases loaded."""
     stmt = (
         select(Ingredient)
-        .where(Ingredient.is_archived.is_(False))
+        .where(Ingredient.is_archived.is_(archived))
         .options(selectinload(Ingredient.parent), selectinload(Ingredient.aliases))
         .order_by(func.lower(Ingredient.name))
     )
@@ -1001,6 +1033,215 @@ def update_tag(
     tag.parent_id = parent_id
     session.flush()
     return tag
+
+
+# --- Catalog: reviving and restoring -----------------------------------------
+
+
+def archived_ingredient_named(session: Session, name: str) -> Ingredient | None:
+    """The archived ingredient with this name (ignoring case), if any."""
+    return session.scalars(
+        select(Ingredient).where(func.lower(Ingredient.name) == name.strip().lower(), Ingredient.is_archived.is_(True))
+    ).first()
+
+
+def archived_tag_named(session: Session, category_id: uuid.UUID, name: str) -> Tag | None:
+    """The archived tag in this category with this name (ignoring case), if any."""
+    return session.scalars(
+        select(Tag).where(
+            Tag.category_id == category_id,
+            func.lower(Tag.name) == name.strip().lower(),
+            Tag.is_archived.is_(True),
+        )
+    ).first()
+
+
+def tag_for_name(session: Session, category_name: str, name: str) -> Tag:
+    """The tag with this name (ignoring case) in the named category: an
+    archived one is brought back, a missing one is created."""
+    category = get_tag_category(session, category_name)
+    if category is None:
+        raise ValueError(f"Tag category {category_name!r} not found")
+    name = name.strip()
+    tag = session.scalars(
+        select(Tag).where(Tag.category_id == category.id, func.lower(Tag.name) == name.lower())
+    ).first()
+    if tag is None:
+        return create_tag(session, name, category.id)
+    if tag.is_archived:
+        tag.is_archived = False
+        session.flush()
+    return tag
+
+
+def revive_ingredient(
+    session: Session,
+    ingredient: Ingredient,
+    *,
+    name: str,
+    description: str | None,
+    parent_id: uuid.UUID | None,
+    aliases: Iterable[str],
+) -> Ingredient:
+    """Bring an archived ingredient back, as Create New does for its name.
+    What was given fills in or replaces its fields; blank ones keep the old
+    values, and the aliases are added to the ones it had."""
+    session.flush()
+    session.expire(ingredient, ["aliases"])
+    ingredient.is_archived = False
+    update_ingredient(
+        session,
+        ingredient.id,
+        name=name,
+        description=description or ingredient.description,
+        parent_id=parent_id or ingredient.parent_id,
+        aliases=[a.alias for a in ingredient.aliases] + list(aliases),
+    )
+    return ingredient
+
+
+def revive_tag(
+    session: Session, tag: Tag, *, name: str, description: str | None, parent_id: uuid.UUID | None
+) -> Tag:
+    """Like :func:`revive_ingredient`, for a tag."""
+    tag.is_archived = False
+    return update_tag(
+        session,
+        tag.id,
+        name=name,
+        description=description or tag.description,
+        parent_id=parent_id or tag.parent_id,
+    )
+
+
+def _restore(session: Session, model, ids: Iterable[uuid.UUID]) -> int:
+    wanted = list(dict.fromkeys(ids))
+    if not wanted:
+        raise ValueError("Choose at least one item to restore")
+    items = [_get(session, model, i) for i in wanted]
+    for item in items:
+        item.is_archived = False
+    session.flush()
+    return len(items)
+
+
+def restore_ingredients(session: Session, ids: Iterable[uuid.UUID]) -> int:
+    """Unarchive ingredients (not their archived parents). Returns how many."""
+    return _restore(session, Ingredient, ids)
+
+
+def restore_tags(session: Session, ids: Iterable[uuid.UUID]) -> int:
+    """Unarchive tags (not their archived parents). Returns how many."""
+    return _restore(session, Tag, ids)
+
+
+# --- Catalog: deleting ------------------------------------------------------
+#
+# Deleting from a list tab only removes what nothing needs. An ingredient or
+# tag still used by archived recipes (or with only archived children) is
+# archived instead, so those recipes stay whole; anything an active recipe or
+# an active child uses is refused. Units cannot be archived, so any use at
+# all keeps them. Archiving only happens here, when asked: archiving a recipe
+# leaves its ingredients and tags alone.
+
+DELETE = "delete"
+ARCHIVE = "archive"
+
+
+def _removals(
+    session: Session, model, uses, ids: Iterable[uuid.UUID] | None = None
+) -> dict[uuid.UUID, str | None]:
+    """What deleting each item would do: DELETE, ARCHIVE or None (in use).
+    ``uses`` selects ``(item_id, recipe_is_archived)`` for every recipe use."""
+    items = select(model.id)
+    if ids is not None:
+        items = items.where(model.id.in_(list(ids)))
+    active: set[uuid.UUID] = set()
+    archived: set[uuid.UUID] = set()
+    for item_id, recipe_archived in session.execute(uses):
+        (archived if recipe_archived else active).add(item_id)
+    if hasattr(model, "parent_id"):
+        children = select(model.parent_id, model.is_archived).where(model.parent_id.is_not(None))
+        for parent_id, child_archived in session.execute(children):
+            (archived if child_archived else active).add(parent_id)
+    out: dict[uuid.UUID, str | None] = {}
+    for item_id in session.scalars(items):
+        if item_id in active:
+            out[item_id] = None
+        elif item_id in archived:
+            out[item_id] = ARCHIVE if hasattr(model, "is_archived") else None
+        else:
+            out[item_id] = DELETE
+    return out
+
+
+def _option_uses(column):
+    return (
+        select(column, Recipe.is_archived)
+        .join(ConfigurationIngredientPosition, ConfigurationIngredientPosition.id == ConfigurationIngredientOption.position_id)
+        .join(RecipeConfiguration, RecipeConfiguration.id == ConfigurationIngredientPosition.configuration_id)
+        .join(Recipe, Recipe.id == RecipeConfiguration.recipe_id)
+        .where(column.is_not(None))
+        .distinct()
+    )
+
+
+def ingredient_removals(session: Session, ids: Iterable[uuid.UUID] | None = None) -> dict[uuid.UUID, str | None]:
+    return _removals(session, Ingredient, _option_uses(ConfigurationIngredientOption.ingredient_id), ids)
+
+
+def unit_removals(session: Session, ids: Iterable[uuid.UUID] | None = None) -> dict[uuid.UUID, str | None]:
+    return _removals(session, Unit, _option_uses(ConfigurationIngredientOption.unit_id), ids)
+
+
+def tag_removals(session: Session, ids: Iterable[uuid.UUID] | None = None) -> dict[uuid.UUID, str | None]:
+    uses = (
+        select(recipe_tag.c.tag_id, Recipe.is_archived)
+        .join(Recipe, Recipe.id == recipe_tag.c.recipe_id)
+        .distinct()
+    )
+    return _removals(session, Tag, uses, ids)
+
+
+def _delete_items(session: Session, model, removals, ids: Iterable[uuid.UUID]) -> dict[str, int]:
+    wanted = list(dict.fromkeys(ids))
+    if not wanted:
+        raise ValueError("Choose at least one item to delete")
+    items = [_get(session, model, i) for i in wanted]
+    plan = removals(session, wanted)
+    in_use = [item.name for item in items if plan[item.id] is None]
+    if in_use:
+        raise ValueError(f"Still in use, so nothing was deleted: {', '.join(sorted(in_use, key=str.lower))}")
+    # An item with any child is never deleted (an active child refuses it, an
+    # archived one archives it), so the deletions below have no children.
+    done = {DELETE: 0, ARCHIVE: 0}
+    for item in items:
+        if plan[item.id] == ARCHIVE:
+            item.is_archived = True
+        else:
+            if hasattr(model, "children"):
+                session.expire(item, ["children"])  # none: nothing to null out
+            session.delete(item)
+        done[plan[item.id]] += 1
+    session.flush()
+    return {"deleted": done[DELETE], "archived": done[ARCHIVE]}
+
+
+def delete_ingredients(session: Session, ids: Iterable[uuid.UUID]) -> dict[str, int]:
+    """Delete unused ingredients (with their aliases) and archive those only
+    archived recipes or archived children use. Refuses the whole batch, and
+    changes nothing, if any of them is still in active use."""
+    return _delete_items(session, Ingredient, ingredient_removals, ids)
+
+
+def delete_units(session: Session, ids: Iterable[uuid.UUID]) -> dict[str, int]:
+    """Delete units no recipe uses, archived ones included; all or nothing."""
+    return _delete_items(session, Unit, unit_removals, ids)
+
+
+def delete_tags(session: Session, ids: Iterable[uuid.UUID]) -> dict[str, int]:
+    """Like ``delete_ingredients``, for tags (seasons, categories, equipment)."""
+    return _delete_items(session, Tag, tag_removals, ids)
 
 
 # --- Assets -----------------------------------------------------------------

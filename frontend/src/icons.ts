@@ -2,6 +2,8 @@
 // page uses are bundled; add an import here to use another one.
 
 import add from "@material-symbols/svg-400/outlined/add.svg";
+import archive from "@material-symbols/svg-400/outlined/archive.svg";
+import unarchive from "@material-symbols/svg-400/outlined/unarchive.svg";
 import arrowDropDown from "@material-symbols/svg-400/outlined/arrow_drop_down.svg";
 import calendarMonth from "@material-symbols/svg-400/outlined/calendar_month.svg";
 import merge from "@material-symbols/svg-400/outlined/merge.svg";
@@ -33,7 +35,7 @@ import search from "@material-symbols/svg-400/outlined/search.svg";
 import tune from "@material-symbols/svg-400/outlined/tune.svg";
 
 const ICONS = {
-  add, block, check, close, description, download, edit, logout, merge, restaurant, schedule, search, skillet, sort, tag, tune,
+  add, archive, unarchive, block, check, close, description, download, edit, logout, merge, restaurant, schedule, search, skillet, sort, tag, tune,
   arrow_drop_down: arrowDropDown,
   calendar_month: calendarMonth,
   sort_by_alpha: sortByAlpha,

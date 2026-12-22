@@ -1,7 +1,8 @@
 /* Recipe Book: warm, light landscape layout modelled on the mockups in
-   interface/ (recipe_search, recipe_detail and the list tabs). The colour
-   tokens are the mockups' light cream scheme, used whatever the system
-   setting: the mockups have no dark variant. */
+   interface/ (recipe_search, recipe_detail and the list tabs), and below
+   1024px the single-column layout of their _mobile variants (the "Narrow
+   layout" section at the end). The colour tokens are the mockups' light cream
+   scheme, used whatever the system setting: the mockups have no dark variant. */
 
 @import "@fontsource/gelasio/600.css";
 @import "@fontsource/gelasio/700.css";
@@ -61,7 +62,6 @@ html, body { height: 100%; }
 
 body {
   margin: 0;
-  min-width: 1024px; /* landscape layout */
   display: grid;
   grid-template-rows: var(--header-h) minmax(0, 1fr);
   background: var(--surface);
@@ -270,6 +270,7 @@ h1, h2, h3 { margin: 0; }
   z-index: 20;
   max-width: 360px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--g-sm) 0;
   background: var(--surface-lowest);
   border: 1px solid var(--outline-variant);
@@ -863,11 +864,13 @@ h1, h2, h3 { margin: 0; }
 .substitutions { display: flex; flex-direction: column; gap: var(--g-sm); }
 .substitutions:empty { display: none; }
 
-.tag-editor { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--g-sm); }
-.tag-group { margin: 0; padding: var(--g-xs) 0; border: 1px solid var(--outline-variant); border-radius: var(--r-md); background: var(--surface-lowest); }
-.tag-group legend { padding: 0 var(--g-xs); margin-left: var(--g-md); font-weight: 700; }
-.tag-group .check { padding-top: 2px; padding-bottom: 2px; }
-.tag-group p { margin: var(--g-xs) var(--g-md); font-size: 12px; }
+.choice-group { margin: 0; padding: var(--g-xs) 0; border: 1px solid var(--outline-variant); border-radius: var(--r-md); background: var(--surface-lowest); }
+.choice-group legend { padding: 0 var(--g-xs); margin-left: var(--g-md); font-weight: 700; }
+.choice-group .check { padding-top: 2px; padding-bottom: 2px; }
+.tag-editor { display: grid; gap: var(--g-md); }
+.tag-group { display: grid; gap: var(--g-xs); }
+.tag-group .chips:empty { display: none; }
+.tag-group .chip[data-new] { border-style: dashed; color: var(--primary); }
 
 .editor-float {
   position: fixed;
@@ -920,8 +923,26 @@ body[data-view="login"] .tabs { visibility: hidden; }
 .sort-button { width: auto; height: 38px; padding: 0 var(--g-sm); border-radius: 999px; display: inline-flex; gap: 0; font-size: 18px; }
 .catalog-hint { text-align: left; margin: 0; padding: 0 var(--g-xs); font: 400 12px/16px var(--font-body); }
 .sidebar-actions { display: flex; flex-direction: column; gap: var(--g-sm); }
-.merge-button { width: 100%; }
-.merge-button[hidden] { display: none; }
+.merge-button, .delete-button, .restore-button { width: 100%; }
+.merge-button[hidden], .delete-button[hidden], .restore-button[hidden], .create-new[hidden] { display: none; }
+
+/* "Show archived": a toggle under the hint, and the archived view itself. */
+.archived-toggle { padding: var(--g-xs); align-items: center; border-radius: var(--r-sm); font: 500 13px/18px var(--font-body); }
+.archived-toggle input { margin: 0; }
+.catalog-note { text-align: left; margin: 0; padding: 0 var(--g-xs); color: var(--secondary); font: 500 12px/16px var(--font-body); }
+.archived-pill {
+  flex-shrink: 0;
+  padding: 2px var(--g-sm);
+  border-radius: 999px;
+  border: 1px dashed var(--outline);
+  color: var(--on-surface-variant);
+  font: 500 11px/14px var(--font-body);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.archived-view .entity-card, .result.archived { background: color-mix(in srgb, var(--surface-container) 60%, transparent); }
+.archived-view .entity-card .result-name, .result.archived .result-name { color: var(--on-surface-variant); }
+.delete-list { margin: 0; padding-left: var(--g-lg); font: 400 14px/20px var(--font-body); }
 
 .sort-option {
   width: 100%;
@@ -987,7 +1008,7 @@ body[data-view="login"] .tabs { visibility: hidden; }
   font-variant-numeric: tabular-nums;
 }
 
-/* Merge selection: a checkbox left of each ingredient card, faint until the
+/* Selection (delete, and merge on Ingredients): a checkbox left of each card, faint until the
    card is hovered or something is selected. */
 .entity-select {
   display: grid;
@@ -1139,3 +1160,186 @@ body[data-view="login"] .tabs { visibility: hidden; }
 .viewer-doc li { white-space: pre-wrap; }
 .doc-table { border-collapse: collapse; margin: 0.5em 0; white-space: normal; }
 .doc-table td { border: 1px solid #ccc; padding: 4px 8px; vertical-align: top; }
+.recipe-name .archived-pill, .result-name .archived-pill { vertical-align: middle; margin-left: var(--g-sm); }
+
+/* --- Wide layout only ---------------------------------------------------------- */
+
+@media (min-width: 1024px) {
+  .mobile-bar, .drawer-rule, .label-short, .pill-short, .select-toggle, .recipe-hero, .delete-reason { display: none; }
+  .filter-drawer, .catalog-options { display: contents; }
+}
+
+/* --- Narrow layout (interface/*_mobile) -------------------------------------------
+   One column, and the document scrolls rather than the panes. The header keeps
+   the brand, the pill and Exit on one row, with the tabs scrolling sideways
+   under them. */
+
+@media (max-width: 1023px) {
+  html, body { height: auto; }
+  body { display: block; min-height: 100vh; overflow: visible; }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "start end" "tabs tabs";
+    gap: var(--g-sm);
+    padding: var(--g-md) var(--g-lg) 0;
+  }
+  .topbar-start { grid-area: start; min-width: 0; }
+  .topbar-end { grid-area: end; justify-content: flex-end; gap: var(--g-sm); min-width: 0; }
+  #logout { flex-shrink: 0; }
+  .brand { gap: var(--g-xs); }
+  .brand-icon { font-size: 22px; }
+  .brand-name { font-size: 20px; line-height: 26px; letter-spacing: 0; white-space: nowrap; }
+  .tabs {
+    grid-area: tabs;
+    margin: 0 calc(-1 * var(--g-lg)) -1px;
+    padding: 0 var(--g-lg);
+    scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { padding: var(--g-sm) var(--g-md); }
+  #header-info { min-width: 0; overflow: hidden; padding: var(--g-xs) var(--g-sm); white-space: nowrap; }
+  #header-info > span { overflow: hidden; text-overflow: ellipsis; }
+  .pill-long, .label-long { display: none; }
+  @media (max-width: 400px) { #header-info .icon { display: none; } }
+
+  .popover { max-width: calc(100vw - 24px); }
+
+  /* Search page: search box, then [Filters] [chips…] [New], then the drawer. */
+  .search-page { height: auto; display: block; }
+  .sidebar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--g-md);
+    padding: var(--g-lg);
+    border-right: 0;
+    border-bottom: 1px solid var(--outline-variant);
+    overflow: visible;
+  }
+  .sidebar-filters { display: contents; }
+  .sidebar-filters > .searchbar { grid-column: 1 / -1; }
+  .mobile-bar { grid-column: 1; grid-row: 2; display: flex; align-items: center; gap: var(--g-sm); min-width: 0; }
+  .search-page:not(.catalog-page) .sidebar-actions { grid-column: 2; grid-row: 2; padding: 0; border: 0; }
+  .search-page:not(.catalog-page) .sidebar-actions:has(.create-recipe) { grid-column: 1 / -1; }
+  .sidebar:has(.create-recipe) .mobile-bar { display: none; }
+  .create-new { width: auto; }
+  .button.primary.create-new { padding: var(--g-sm) var(--g-lg); }
+
+  .filters-toggle { flex-shrink: 0; padding: var(--g-sm) var(--g-md); }
+  .filters-count {
+    padding: 0 var(--g-xs);
+    border-radius: var(--r-xs);
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+    font: 500 12px/16px var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .filter-summary { flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .filter-summary::-webkit-scrollbar { display: none; }
+  .filter-summary .chip { flex-shrink: 0; white-space: nowrap; }
+  .filters-open .filter-summary { display: none; }
+
+  .filter-drawer { grid-column: 1 / -1; display: flex; flex-direction: column; gap: var(--g-lg); padding-top: var(--g-sm); }
+  .search-page:not(.filters-open) .filter-drawer { display: none; }
+  .drawer-rule { width: 64px; height: 1px; margin: 0 auto; background: var(--outline-variant); }
+  .filter-list { display: grid; grid-template-columns: 1fr 1fr; gap: var(--g-sm); }
+  .filter-button { min-height: 44px; padding: var(--g-sm) var(--g-md); }
+  .ingredient-box { min-height: 44px; padding: var(--g-sm) var(--g-md); }
+
+  /* Results: [photo | name / tags], the description underneath. */
+  .results { overflow: visible; padding: var(--g-lg); }
+  .result-list { gap: var(--g-md); }
+  .result:not(.entity-card) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--g-xs) var(--g-md);
+    padding: var(--g-md);
+  }
+  .result:not(.entity-card) .result-text { display: contents; }
+  .result:not(.entity-card) .thumb { grid-row: 1 / span 2; width: 48px; height: 48px; }
+  .result:not(.entity-card) .result-name { grid-column: 2; grid-row: 1; align-self: end; }
+  .result:not(.entity-card) .result-tags { grid-column: 2; grid-row: 2; width: auto; justify-content: flex-start; align-self: start; max-height: 48px; }
+  .result:not(.entity-card) .result-desc { grid-column: 1 / -1; grid-row: 3; margin-top: var(--g-xs); }
+  .result:not(.entity-card):not(:has(.result-desc)) { padding-bottom: var(--g-md); }
+
+  /* List tabs: [search | sort] [New] in one row; the rest below. */
+  .catalog-page .sidebar-actions { display: contents; }
+  .catalog-page .search-row { grid-column: 1; grid-row: 1; }
+  .catalog-page .create-new { grid-column: 2; grid-row: 1; }
+  .catalog-page.archived-view .search-row { grid-column: 1 / -1; }
+  .catalog-page :is(.catalog-hint, .catalog-options, .catalog-note, .merge-button, .restore-button, .delete-button) { grid-column: 1 / -1; }
+  .delete-reason { color: var(--on-surface-variant); }
+  .catalog-options { display: flex; align-items: center; justify-content: space-between; gap: var(--g-sm); min-height: 30px; }
+  .select-toggle { margin-left: auto; }
+  .select-toggle[aria-pressed="true"] { background: var(--secondary-container); color: var(--on-secondary-container); }
+  .catalog-page:not(.selecting) .entity-select { display: none; }
+  .entity-card { gap: var(--g-md); padding: var(--g-md); }
+  .entity-text { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .entity-sub { flex: none; max-width: 100%; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .entity-icon { width: 40px; height: 40px; }
+  .count-badge { padding: var(--g-xs) var(--g-sm); font-size: 12px; line-height: 16px; }
+
+  /* Recipe page: name, photo, ingredients, instructions; the footer stays in reach. */
+  .recipe-page { height: auto; display: flex; flex-direction: column; }
+  .recipe-main { display: contents; }
+  .recipe-header { order: 1; border-radius: 0; flex-direction: column; align-items: flex-start; gap: var(--g-xs); padding: var(--g-lg); }
+  .recipe-name { font-size: 24px; line-height: 30px; letter-spacing: -0.15px; }
+  .recipe-desc { flex: none; max-width: none; font-size: 14px; line-height: 21px; letter-spacing: 0.1px; }
+  .recipe-hero {
+    order: 2;
+    padding: var(--g-md) var(--g-lg);
+    border-bottom: 1px solid var(--outline-variant);
+    background: color-mix(in srgb, var(--surface-low) 40%, var(--surface));
+  }
+  .recipe-hero img {
+    display: block;
+    width: 100%;
+    height: 176px;
+    object-fit: cover;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--r-lg);
+    background: var(--surface-container);
+  }
+  .ingredients-pane { order: 3; overflow: visible; padding: var(--g-lg); border-right: 0; border-bottom: 1px solid var(--outline-variant); }
+  .pane-heading h2 { font: 600 20px/26px var(--font-headline); letter-spacing: 0; }
+  .ingredient-list { gap: var(--g-xs); }
+  .ingredient-list > .list-add { min-height: 40px; }
+  .ingredient { padding: var(--g-sm) var(--g-md); }
+  .recipe-body { order: 4; overflow: visible; padding: var(--g-xl) var(--g-lg); }
+  .recipe-section { gap: var(--g-lg); }
+  .instructions { gap: var(--g-lg); }
+  .instructions p, .recipe-notes { font-size: 14px; line-height: 21px; letter-spacing: 0.1px; }
+  .recipe-footer { order: 5; position: sticky; bottom: 0; z-index: 5; gap: var(--g-sm); padding: var(--g-md) var(--g-lg); }
+  .recipe-footer .button { padding: var(--g-sm) var(--g-md); }
+  .config-button { flex: 1 1 0; min-width: 0; max-width: none; }
+  .archive-label { display: none; }
+
+  .login-page { height: auto; min-height: 70vh; padding: var(--g-lg); }
+  .login-form { width: min(340px, 100%); }
+
+  .viewer { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+  .viewer-bar { flex-wrap: wrap; gap: var(--g-sm); padding: var(--g-sm) var(--g-md); }
+  .viewer-doc { margin: var(--g-md); padding: var(--g-lg); }
+}
+
+/* --- Touch screens --------------------------------------------------------------
+   No hover: what hover reveals is shown, and press-and-hold (touch.ts) opens the
+   editors that right-click opens, so it must not select text or show the
+   system's link menu. Fields are 16px so that iOS doesn't zoom into them. */
+
+@media (hover: none) and (pointer: coarse) {
+  .list-add { opacity: 1; border-color: var(--outline-variant); }
+  .menu > .list-add { border-color: transparent; }
+  :is(.editable, .recipe-header.editable):hover:not(.editing) { box-shadow: none; }
+  :is([data-edit], .entity-card, .ingredient, #header-info) {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  :is(input, textarea, select):not([type="checkbox"], [type="radio"]) { font-size: 16px !important; }
+}
