@@ -73,6 +73,7 @@ How backups work: [Backups](guides/backups.md).
 | Command | What it does |
 |:--|:--|
 | `backup create [PATH] [--allow-missing-files]` | Write a self-contained zip (default `recipes-backup-<UTC time>.zip`) |
+| `backup create [PATH] --database-only` | Write only the database rows, without the stored files (default `recipes-db-<UTC time>.zip`) |
 | `backup info PATH [--verify]` | Show what an archive holds. `--verify` checks every checksum and row count |
 | `backup restore PATH [--replace]` | Load an archive into `database.url` and `storage.asset_dir`. `--replace` deletes the rows already there |
 | `backup rotate` | Write a backup into `backup.dir`, then keep only the newest `backup.keep` |

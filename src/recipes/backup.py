@@ -1,6 +1,6 @@
 """Back up and restore the recipe store: every database row plus the stored files.
 
-    recipes backup create [recipes-backup.zip]
+    recipes backup create [recipes-backup.zip] [--database-only]
     recipes backup info recipes-backup.zip [--verify]
     recipes backup restore recipes-backup.zip [--replace]
     recipes backup rotate
@@ -17,6 +17,10 @@ the list of files they need (``"file_store": "files"`` in the manifest, format 2
 and are restored from the folder they sit in, ``files/`` included. A file no
 remaining backup needs is deleted along with the last backup that needed it.
 ``create`` still writes everything into one zip (format 1), to move data elsewhere.
+
+``create --database-only`` leaves the stored files out: the zip holds every row,
+``recipe_asset`` included, and ``"database_only": true`` in the manifest. It is named
+``recipes-db-<UTC time>.zip``, so ``rotate`` never counts or deletes it.
 
 The archive is a plain zip file:
 
@@ -71,7 +75,7 @@ BATCH = 1000
 #: as much as storing them) and saves nothing.
 STORED_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".avif",
                    ".zip", ".gz", ".bz2", ".xz", ".7z", ".mp4", ".mov", ".mp3", ".m4a"}
-#: The names ``create`` and ``rotate`` give backups; only these are ever deleted.
+#: The names ``create`` and ``rotate`` give full backups; only these are ever deleted.
 NAME = re.compile(r"recipes-backup-\d{8}-\d{6}\.zip")
 #: How ``files.put`` names a stored file: its SHA-256, then its extension.
 _SHA_NAME = re.compile(r"[0-9a-f]{64}(\.[^/]*)?")
@@ -81,8 +85,10 @@ class BackupError(Exception):
     pass
 
 
-def default_name(now: datetime | None = None) -> str:
-    return f"recipes-backup-{(now or datetime.now(timezone.utc)):%Y%m%d-%H%M%S}.zip"
+def default_name(now: datetime | None = None, *, database_only: bool = False) -> str:
+    # Database-only backups must not match NAME: `rotate` would delete full ones to make room.
+    kind = "db" if database_only else "backup"
+    return f"recipes-{kind}-{(now or datetime.now(timezone.utc)):%Y%m%d-%H%M%S}.zip"
 
 
 # --- values ---------------------------------------------------------------------------
@@ -148,17 +154,22 @@ def create_backup(
     asset_root: Path | None = None,
     allow_missing_files: bool = False,
     file_store: Path | None = None,
+    database_only: bool = False,
 ) -> dict:
     """Write a backup of the database and its files to ``out``; return the manifest.
 
     With ``file_store`` (a folder next to ``out``), files go there instead of into
     the zip, and only those not there yet are copied; ``manifest["files_copied"]``
     says how many were.
+
+    With ``database_only``, only the rows are written and the asset directory is
+    never read.
     """
     from sqlalchemy import select, text
 
+    if database_only and (file_store is not None or allow_missing_files):
+        raise BackupError("A database-only backup has no files: file_store and allow_missing_files don't apply")
     out = Path(out)
-    asset_root = Path(asset_root or files.asset_dir())
     part = out.with_name(out.name + ".part")
     manifest: dict = {"format": FORMAT, "format_version": 2 if file_store else 1}
     if file_store is not None:
@@ -166,6 +177,10 @@ def create_backup(
         if file_store.resolve().parent != out.resolve().parent:
             raise BackupError("file_store must be a folder next to the backup")
         manifest["file_store"] = file_store.name
+    if database_only:
+        manifest["database_only"] = True
+    else:
+        asset_root = Path(asset_root or files.asset_dir())
     copied = 0
     try:
         with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
@@ -189,7 +204,7 @@ def create_backup(
                             f.write(json.dumps(dict(row), default=_encode, ensure_ascii=False).encode() + b"\n")
                             n += 1
                     manifest["tables"][table.name] = {"columns": cols, "rows": n}
-                keys = sorted(set(conn.scalars(text("SELECT object_key FROM recipe_asset"))))
+                keys = [] if database_only else _object_keys(conn)
 
             # Files are content-addressed and written before their rows, so every key
             # in the snapshot already exists unless someone removed it.
@@ -229,6 +244,13 @@ def create_backup(
     if file_store is not None:
         manifest["files_copied"] = copied
     return manifest
+
+
+def _object_keys(conn: Connection) -> list[str]:
+    """The key of every stored file the database refers to."""
+    from sqlalchemy import text
+
+    return sorted(set(conn.scalars(text("SELECT object_key FROM recipe_asset"))))
 
 
 def _schema_revision(conn: Connection) -> str | None:
@@ -481,7 +503,8 @@ def restore_backup(
     The database must have no schema yet, or ``replace`` must be set, in which case
     all of its rows are replaced. Files already in the asset directory stay; files
     from the backup are added (or overwritten if their content differs).
-    Returns a summary.
+    Returns a summary; for a database-only backup, ``files_missing`` in it says how
+    many files the restored rows refer to that aren't in the asset directory.
     """
     from alembic import command
     from alembic.migration import MigrationContext
@@ -509,12 +532,17 @@ def restore_backup(
             head = MigrationContext.configure(conn).get_current_revision()
             # Files go first: if the commit then fails, the extra files are harmless.
             written = _restore_files(zf, manifest, asset_root, store)
+            missing = 0
+            if manifest.get("database_only"):
+                missing = sum(not (asset_root / key).is_file() for key in _object_keys(conn))
     return {
         "schema_revision": manifest["schema_revision"],
         "upgraded_to": head,
         "rows": sum(t["rows"] for t in manifest["tables"].values()),
         "files": len(manifest["files"]),
         "files_written": written,
+        "database_only": bool(manifest.get("database_only")),
+        "files_missing": missing,
     }
 
 
@@ -523,10 +551,14 @@ def restore_backup(
 
 def _summary(manifest: dict) -> str:
     rows = sum(t["rows"] for t in manifest["tables"].values())
-    size = sum(f["size"] for f in manifest["files"].values())
+    if manifest.get("database_only"):
+        stored = "stored files not included"
+    else:
+        size = sum(f["size"] for f in manifest["files"].values())
+        stored = f"{len(manifest['files'])} files ({size / 1e6:.1f} MB)"
     lines = [
         f"created {manifest['created_at']}, schema revision {manifest['schema_revision']}",
-        f"{rows} rows in {len(manifest['tables'])} tables, {len(manifest['files'])} files ({size / 1e6:.1f} MB)",
+        f"{rows} rows in {len(manifest['tables'])} tables, {stored}",
     ]
     lines += [f"  {name:<36} {t['rows']:>7}" for name, t in manifest["tables"].items()]
     if manifest.get("missing_files"):
@@ -607,7 +639,11 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     """Add the backup subcommands to ``ap`` (``recipes backup``)."""
     sub = ap.add_subparsers(dest="backup_command", required=True, metavar="COMMAND")
     p = sub.add_parser("create", help="write the database and its files to a zip archive")
-    p.add_argument("path", nargs="?", help="default: recipes-backup-<UTC timestamp>.zip")
+    p.add_argument("path", nargs="?", help="default: recipes-backup-<UTC timestamp>.zip "
+                   "(recipes-db-<UTC timestamp>.zip with --database-only)")
+    p = p.add_mutually_exclusive_group()
+    p.add_argument("--database-only", action="store_true",
+                   help="leave out the stored files (originals and photos)")
     p.add_argument("--allow-missing-files", action="store_true",
                    help="back up even if some stored files can't be found")
     p = sub.add_parser("info", help="show what an archive contains")
@@ -624,8 +660,9 @@ def run(args: argparse.Namespace) -> int:
 
     try:
         if args.backup_command == "create":
-            path = Path(args.path or default_name())
-            manifest = create_backup(make_engine(), path, allow_missing_files=args.allow_missing_files)
+            path = Path(args.path or default_name(database_only=args.database_only))
+            manifest = create_backup(make_engine(), path, allow_missing_files=args.allow_missing_files,
+                                     database_only=args.database_only)
             print(f"wrote {path} ({path.stat().st_size / 1e6:.1f} MB)\n{_summary(manifest)}")
         elif args.backup_command == "rotate":
             from recipes import config
@@ -646,10 +683,14 @@ def run(args: argparse.Namespace) -> int:
             print(_summary(manifest) + ("\nverified: all checksums and row counts match" if args.verify else ""))
         else:
             r = restore_backup(make_engine(), Path(args.path), replace=args.replace)
-            print(
-                f"restored {r['rows']} rows (schema {r['schema_revision']}, now at {r['upgraded_to']}) "
-                f"and {r['files']} files ({r['files_written']} written to {files.asset_dir()})"
-            )
+            rows = f"restored {r['rows']} rows (schema {r['schema_revision']}, now at {r['upgraded_to']})"
+            if r["database_only"]:
+                print(f"{rows}; the backup has no stored files")
+                if r["files_missing"]:
+                    print(f"warning: {r['files_missing']} stored file(s) the database refers to are missing "
+                          f"from {files.asset_dir()}", file=sys.stderr)
+            else:
+                print(f"{rows} and {r['files']} files ({r['files_written']} written to {files.asset_dir()})")
     except (BackupError, zipfile.BadZipFile, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

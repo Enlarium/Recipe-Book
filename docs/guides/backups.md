@@ -5,6 +5,7 @@
 ```bash
 recipes backup create                  # writes recipes-backup-<UTC time>.zip
 recipes backup create ~/backups/r.zip  # or name the file
+recipes backup create --database-only  # rows only: recipes-db-<UTC time>.zip
 recipes backup info r.zip --verify     # contents; checks every checksum
 recipes backup restore r.zip           # into an empty database (no schema yet)
 recipes backup restore r.zip --replace # overwrite a database that has data
@@ -18,6 +19,14 @@ recipes backup rotate                  # into backup.dir; keeps the newest backu
 The archive is a plain zip: `manifest.json`, `data/<table>.jsonl` and `files/<object key>`. It doesn't need `pg_dump` and works across PostgreSQL versions. Photos and other already-compressed files are stored as they are, not compressed again (on 145 MB of sample data, that cut the compression work about 20× and made the archive about 0.1% bigger).
 
 The importer workspace (`import/`) isn't included.
+
+## Database only
+
+`create --database-only` writes every table's rows and leaves out the stored files (originals and photos). Use it for a quick, small copy before a risky edit or a migration, or to move the rows to a machine that already has the files. It never reads `storage.asset_dir`, so missing files don't stop it.
+
+It keeps the records of the stored files, so recipes find their originals and photos again wherever those files are in `storage.asset_dir`. **It can't bring back a lost file**: keep full or rotated backups as well.
+
+Restore it like any other backup. Files already in `storage.asset_dir` stay, and `restore` warns if any the database refers to are missing there. `rotate` never counts or deletes these backups, because their default name differs (`recipes-db-…`).
 
 ## Restoring
 

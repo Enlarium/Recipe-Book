@@ -330,3 +330,50 @@ def test_create_still_writes_one_self_contained_zip(make_db, assets, tmp_path):
     assert manifest["format_version"] == 1 and "file_store" not in manifest
     with zipfile.ZipFile(tmp_path / "b.zip") as zf:
         assert len([n for n in zf.namelist() if n.startswith("files/")]) == 2
+
+
+def test_database_only_round_trip(make_db, assets, tmp_path):
+    src = make_db("backup_src", "head")
+    _populate(src, assets, tmp_path)
+    kept = tmp_path / "kept-assets"
+    assets.rename(kept)  # the asset folder isn't needed
+    archive = tmp_path / "db.zip"
+    manifest = backup.create_backup(src, archive, database_only=True)
+    assert manifest["database_only"] is True and manifest["files"] == {}
+    assert manifest["tables"]["recipe_asset"]["rows"] == 2
+    with zipfile.ZipFile(archive) as zf:
+        assert not [n for n in zf.namelist() if n.startswith("files/")]
+    assert backup.verify_backup(archive) == manifest
+    assert "stored files not included" in backup._summary(manifest)
+
+    dst = make_db("backup_dst")
+    result = backup.restore_backup(dst, archive, asset_root=tmp_path / "empty")
+    assert (result["files_written"], result["files_missing"]) == (0, 2)
+    assert _dump(dst) == _dump(src)
+
+    # Over existing data, next to the files: they stay and none are missing.
+    before = {p: p.read_bytes() for p in kept.rglob("*") if p.is_file()}
+    result = backup.restore_backup(dst, archive, asset_root=kept, replace=True)
+    assert (result["files_written"], result["files_missing"]) == (0, 0)
+    assert {p: p.read_bytes() for p in kept.rglob("*") if p.is_file()} == before
+    assert _dump(dst) == _dump(src)
+
+
+def test_database_only_rejects_file_options(tmp_path):
+    for options in ({"file_store": tmp_path / "files"}, {"allow_missing_files": True}):
+        with pytest.raises(backup.BackupError, match="database-only"):
+            backup.create_backup(None, tmp_path / "db.zip", database_only=True, **options)
+
+
+def test_rotate_ignores_database_only_backups(make_db, assets, tmp_path):
+    src = make_db("backup_src", "head")
+    _populate(src, assets, tmp_path)
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    times = [datetime(2026, 1, d, tzinfo=timezone.utc) for d in range(1, 4)]
+    db_only = folder / backup.default_name(times[0], database_only=True)
+    assert db_only.name == "recipes-db-20260101-000000.zip"
+    backup.create_backup(src, db_only, database_only=True)
+    removed = [backup.rotate(src, folder, keep=2, now=t).removed for t in times]
+    assert [len(r) for r in removed] == [0, 0, 1]
+    assert db_only.exists()

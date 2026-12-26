@@ -22,6 +22,14 @@ def test_import_and_backup_subcommands_parse():
     assert (args.import_command, args.action, args.status) == ("review", "list", ["review"])
     args = cli.build_parser().parse_args(["-c", "x.toml", "backup", "restore", "b.zip", "--replace"])
     assert (args.config, args.backup_command, args.replace) == ("x.toml", "restore", True)
+    args = cli.build_parser().parse_args(["backup", "create", "b.zip", "--database-only"])
+    assert (args.path, args.database_only, args.allow_missing_files) == ("b.zip", True, False)
+
+
+def test_database_only_backup_rejects_allow_missing_files(capsys):
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["backup", "create", "--database-only", "--allow-missing-files"])
+    assert "not allowed with" in capsys.readouterr().err
 
 
 def test_config_init(tmp_path, monkeypatch):
