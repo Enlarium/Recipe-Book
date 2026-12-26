@@ -25,7 +25,7 @@ These are one run's numbers, not guarantees: more recipes, bigger search pages o
 
 **One request at a time.** `server.threads = 1` (the default) runs every request handler and file read on one worker thread. On a fraction of a core, more threads don't make anything faster; they only cost memory. A household rarely sends two requests at once, and a queued one waits a few tens of milliseconds.
 
-**A small connection pool.** `database.pool_size = 2` and `max_overflow = 1`: with one thread the server uses one connection at a time. Each PostgreSQL connection is a process of its own, so fewer connections means less memory on the database side.
+**A small connection pool.** `database.pool_size = 2` and `max_overflow = 1`: a request keeps its connection until its response is sent, so the server lets in at most `pool_size + max_overflow` requests that use the database at once, and the rest wait their turn. Each PostgreSQL connection is a process of its own, so fewer connections means less memory on the database side.
 
 **Memory goes back to the system.** musl's allocator hands every large block (over about 128 KB) to the system with its own `mmap` and returns it on `free`, so a freed block such as the 16 MB a login's scrypt hash needs doesn't stay in the process. Under glibc the server had to set a fixed mmap threshold for this (`recipes.server.tune_malloc`, which took the settled size from 145 MB down to 111 MB); on musl that function finds no glibc and does nothing.
 

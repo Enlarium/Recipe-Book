@@ -101,7 +101,13 @@ def get_session() -> Iterator[Session]:
         yield session
 
 
-SessionDep = Annotated[Session, Depends(get_session)]
+# A request keeps its connection until its response is sent, and sending it needs a
+# worker thread. Were more requests let in than the pool has connections, the next one
+# would hold a thread (by default the only one) while it waits for a connection that
+# can't come back without that thread: every request hangs until the pool times out.
+# Past this limit requests wait without a thread. Decided at import, like _docs.
+_db = config.get().database if config.is_configured() else config.DatabaseSettings()
+SessionDep = Annotated[Session, Depends(get_session, max_concurrency=_db.pool_size + _db.max_overflow)]
 IdList = Annotated[list[uuid.UUID], Query()]
 
 api = APIRouter(prefix="/api", dependencies=[Depends(auth.require_auth)])

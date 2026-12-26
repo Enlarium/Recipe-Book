@@ -65,7 +65,6 @@ TAGS = {
         ("Salad", None),
         ("Spice blend", None),
     ],
-    "Preparation time": [("Under 30 minutes", None), ("Over 1 hour", None)],
     "Ingredient": [("Beef", None), ("Chicken", None), ("Pork", None), ("Turkey", None)],
 }
 
@@ -174,7 +173,7 @@ def main() -> None:
                 instructions=["Marinate the chicken for 2 hours.", "Parboil the rice.",
                               "Layer chicken and rice in a Dutch oven and cook covered on low heat."],
                 tag_ids=t(("Equipment", "Dutch oven"), ("Recipe category", "Main dish"),
-                          ("Preparation time", "Over 1 hour"), ("Ingredient", "Chicken")),
+                          ("Ingredient", "Chicken")),
             ),
             RecipeSpec(
                 name="Dry-Brined Turkey",
@@ -225,7 +224,7 @@ def main() -> None:
                     line(opt(ing, "Milk", 1, u["cup"])),
                 ])],
                 instructions=["Boil the pasta.", "Melt cheese into the milk.", "Fold in pasta, bacon and spinach."],
-                tag_ids=t(("Recipe category", "Side dish"), ("Preparation time", "Under 30 minutes"),
+                tag_ids=t(("Recipe category", "Side dish"),
                           ("Ingredient", "Pork")),
             ),
             RecipeSpec(
@@ -240,7 +239,7 @@ def main() -> None:
                 ])],
                 instructions=["Mix everything and chill."],
                 tag_ids=t(("Season", "Summer"), ("Recipe category", "Salad"),
-                          ("Preparation time", "Under 30 minutes"), ("Ingredient", "Chicken")),
+                          ("Ingredient", "Chicken")),
             ),
             RecipeSpec(
                 name="Fajita Seasoning",
@@ -252,7 +251,7 @@ def main() -> None:
                     line(opt(ing, "Cumin", 1, u["tsp"])),
                 ])],
                 instructions=["Combine and store airtight."],
-                tag_ids=t(("Recipe category", "Spice blend"), ("Preparation time", "Under 30 minutes")),
+                tag_ids=t(("Recipe category", "Spice blend")),
             ),
         ]
 
