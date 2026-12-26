@@ -14,6 +14,7 @@ The tests drop and recreate a `<database>_test` database (`recipes_test` by defa
 | `test_migrations.py` | Migrations up and down; models match migrations (`alembic check`) |
 | `test_constraints.py` | Each database constraint rejects invalid data |
 | `test_repository.py`, `test_search.py`, `test_catalog.py` | The storage layer, search, and the list-tab functions |
+| `test_files.py` | Uploading, linking, the display image and deleting files |
 | `test_api.py`, `test_auth.py`, `test_proxy.py` | The HTTP API, login, and the Worker guard |
 | `test_config.py`, `test_cli.py` | The config file and the `recipes` command. `test_cli.py` also fails if building the argument parser loads a heavy library |
 | `test_backup.py` | Backup, restore and rotation |

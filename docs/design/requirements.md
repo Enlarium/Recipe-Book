@@ -35,7 +35,7 @@ Each recipe is tagged by:
 - Favor archiving over deleting recipes, ingredients and tags.
 - Upload files to storage first, then record their metadata in the database.
 - Files may exist without an associated recipe (an original can be stored before a recipe is extracted from it).
-- Never delete files automatically when a recipe is archived. Orphaned uploads are handled by an administrative cleanup.
+- Never delete files automatically when a recipe is archived. Files no recipe uses are deleted only when a person picks them on the [Files tab](../interface.md#the-files-tab).
 
 ## Guiding principle
 
@@ -47,5 +47,5 @@ Keep the implementation simple.
 |:--|:--|
 | Porting the original files | [Importing recipes](../guides/importing.md) |
 | Tags, ingredients, substitutions, configurations | [Database](../database.md) |
-| Search, filters, random order | [HTTP API](../api.md#searching), [Web interface](../guides/web-interface.md) |
+| Search, filters, random order | [HTTP API](../api.md#searching), [Web interface](../interface.md) |
 | System shape and constraints | [Architecture](architecture.md) |

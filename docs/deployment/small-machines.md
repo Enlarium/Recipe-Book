@@ -33,12 +33,14 @@ These are one run's numbers, not guarantees: more recipes, bigger search pages o
 
 **The browser does the heavy work.** Spreadsheet and Word previews are made in the browser (`frontend/src/preview/`). The server only sends the file. Before, it opened each workbook twice with openpyxl and accepted files that unpack to 200 MB, so one big spreadsheet could take more memory than the whole budget.
 
+**Uploads are streamed.** The Worker passes a file through, and the server writes it to disk in pieces as it arrives, so a 25 MB upload never sits in memory.
+
 **Nothing is computed per request that could be computed once.**
 
 - The web page's files have content hashes in their names. Browsers keep them for a year and never ask again; only `index.html` is checked on each visit.
 - The build writes Brotli and gzip copies of every text file. The server sends the right one and never compresses anything itself (the app script goes out as 21 KB instead of 74 KB).
 - Stored files carry their checksum as an `ETag`, so a file the browser already has costs one database lookup and an empty `304` reply.
-- Search results show small WebP thumbnails (about 10 KB each) instead of the original photos (up to 4 MB each). The importer makes them as it stores a photo, on whatever machine runs the import. For photos already stored, or after restoring a backup, run `recipes thumbnails`.
+- Search results show small WebP thumbnails (about 10 KB each) instead of the original photos (up to 4 MB each). The importer makes them as it stores a photo, on whatever machine runs the import, and the browser makes them for the photos it uploads (Safari can't, so run `recipes thumbnails` for those on a machine with the `recipes` tool). For photos already stored, or after restoring a backup, run `recipes thumbnails`.
 
 **No interactive API docs.** `/docs` and `/openapi.json` are off unless `server.api_docs = true`. Building the schema costs memory and CPU the first time someone opens it.
 

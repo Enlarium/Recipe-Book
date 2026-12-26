@@ -10,9 +10,9 @@
 import { api } from "./api";
 import { esc } from "./dom";
 import { icon } from "./icons";
-import type { DocBlock, DocRun, Preview, Sheet, SheetCell, Source } from "./types";
+import type { DocBlock, DocRun, Preview, Sheet, SheetCell, ViewableFile } from "./types";
 
-async function loadPreview(source: Source): Promise<Preview> {
+async function loadPreview(source: ViewableFile): Promise<Preview> {
   const { previewKind, previewResponse } = await import("./preview");
   const kind = previewKind(source.filename, source.content_type);
   if (!kind) throw new Error("There is no preview for this kind of file");
@@ -23,7 +23,7 @@ type Kind = "image" | "pdf" | "preview" | "none";
 
 const PREVIEW_EXT = /\.(xlsx|xlsm|docx|txt)$/i;
 
-function kindOf(s: Source): Kind {
+function kindOf(s: ViewableFile): Kind {
   const type = (s.content_type ?? "").toLowerCase();
   const name = s.filename ?? "";
   if (type.startsWith("image/") && type !== "image/svg+xml") return "image";
@@ -34,7 +34,7 @@ function kindOf(s: Source): Kind {
 }
 
 /** True when the viewer can show this file (rather than only download it). */
-export function canView(s: Source): boolean {
+export function canView(s: ViewableFile): boolean {
   return kindOf(s) !== "none";
 }
 
@@ -117,7 +117,7 @@ function blocksHtml(blocks: DocBlock[]): string {
   return out.join("");
 }
 
-export function openViewer(source: Source): void {
+export function openViewer(source: ViewableFile): void {
   const kind = kindOf(source);
   const name = source.filename || source.description || source.source_type || "Source file";
   const dialog = document.createElement("dialog");

@@ -82,7 +82,7 @@ How backups work: [Backups](guides/backups.md).
 
 | Command | What it does |
 |:--|:--|
-| `thumbnails [--force]` | Make the small WebP copy of every stored photo that lacks one. The importer does this for new photos; run it after restoring a backup. `--force` remakes existing ones |
+| `thumbnails [--force]` | Make the small WebP copy of every stored photo that lacks one. The importer does this for new photos, and most browsers for the ones they upload; run it after restoring a backup. `--force` remakes existing ones |
 
 ### `recipes auth`
 

@@ -8,12 +8,12 @@
 //
 // In front of a 1/8-core VM, the Worker's job is to absorb what the VM can't:
 // - rate limits per visitor (login much tighter than the rest);
-// - small request bodies only (the API takes JSON edits, never uploads);
+// - small request bodies only, except on the one route that takes a file;
 // - writes only from this site's own pages (Origin check);
 // - a time limit, and a JSON error the page can show when the VM is down;
 // - a shared secret, so the VM answers nothing that didn't pass through here.
 
-import { MAX_BODY_BYTES, TIMEOUT_MS } from "./limits.ts";
+import { MAX_BODY_BYTES, MAX_UPLOAD_BYTES, TIMEOUT_MS, UPLOAD_TIMEOUT_MS } from "./limits.ts";
 
 export interface Env {
   ASSETS: Fetcher;
@@ -28,6 +28,7 @@ export interface Env {
 
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 const SAFE = new Set(["GET", "HEAD"]);
+const UPLOAD_PATH = /^\/api\/recipes\/[^/]+\/attachments$/;
 /** Request headers the visitor may not set: the backend trusts them from us alone. */
 const PRIVATE_HEADERS = ["x-recipes-proxy-secret", "x-recipes-client-ip", "x-forwarded-for", "x-real-ip"];
 
@@ -56,16 +57,26 @@ async function proxy(request: Request, env: Env, url: URL): Promise<Response> {
   const { success } = await limiter.limit({ key: client });
   if (!success) return error(429, "Too many requests; try again in a minute", { "Retry-After": "60" });
 
-  let body: ArrayBuffer | undefined;
+  const upload = request.method === "POST" && UPLOAD_PATH.test(url.pathname);
+  let body: ArrayBuffer | ReadableStream<Uint8Array> | undefined;
   if (!SAFE.has(request.method)) {
     // Browsers send Origin with every non-GET fetch, same-origin ones included.
     // The cookie is SameSite=Strict already; this also stops other sites' forms.
     if (request.headers.get("Origin") !== url.origin) return error(403, "Cross-site request refused");
-    const declared = Number(request.headers.get("Content-Length") ?? 0);
-    if (declared > MAX_BODY_BYTES) return error(413, "Request too large");
-    const read = await readCapped(request.body, MAX_BODY_BYTES);
-    if (read === null) return error(413, "Request too large");
-    body = read;
+    const length = request.headers.get("Content-Length");
+    const declared = Number(length ?? 0);
+    if (upload) {
+      // Streamed through, never held here. HTTP keeps the body to its declared
+      // length, so that is the check; browsers always declare a file's length.
+      if (length === null || !Number.isFinite(declared)) return error(411, "The upload has no Content-Length");
+      if (declared > MAX_UPLOAD_BYTES) return error(413, "The file is larger than 25 MB");
+      body = request.body ?? undefined;
+    } else {
+      if (declared > MAX_BODY_BYTES) return error(413, "Request too large");
+      const read = await readCapped(request.body, MAX_BODY_BYTES);
+      if (read === null) return error(413, "Request too large");
+      body = read;
+    }
   }
 
   const headers = new Headers(request.headers);
@@ -77,7 +88,9 @@ async function proxy(request: Request, env: Env, url: URL): Promise<Response> {
   const target = `${env.BACKEND_ORIGIN}${url.pathname}${url.search}`;
   let upstream: Response;
   try {
-    upstream = await send(target, { method: request.method, headers, body }, SAFE.has(request.method));
+    // `duplex` is required by the standard for a streamed body; workerd ignores it.
+    const init = { method: request.method, headers, body, ...(upload ? { duplex: "half" } : {}) };
+    upstream = await send(target, init, SAFE.has(request.method), upload ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS);
   } catch (err) {
     const timedOut = err instanceof DOMException && err.name === "TimeoutError";
     console.error(`backend ${timedOut ? "timeout" : "unreachable"}: ${request.method} ${url.pathname}: ${err}`);
@@ -100,8 +113,8 @@ async function proxy(request: Request, env: Env, url: URL): Promise<Response> {
 }
 
 /** fetch with a time limit; a GET or HEAD that fails to connect is tried once more. */
-async function send(target: string, init: RequestInit, retry: boolean): Promise<Response> {
-  const once = () => fetch(target, { ...init, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
+async function send(target: string, init: RequestInit, retry: boolean, timeout: number): Promise<Response> {
+  const once = () => fetch(target, { ...init, redirect: "manual", signal: AbortSignal.timeout(timeout) });
   try {
     return await once();
   } catch (err) {

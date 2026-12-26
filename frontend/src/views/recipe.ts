@@ -2,24 +2,28 @@
 // left (click one to check it off), name, description and instructions on the
 // right, and a footer with the source files and the configuration selector.
 // Narrow screens (recipe_detail_mobile.html) stack them in one column: name,
-// photo, ingredients, instructions, with the footer kept at the bottom.
+// photo, ingredients, instructions, with the footer kept at the bottom. A window
+// wide enough for it shows the photo to the right of the instructions.
 // #/recipe/<id>?config=<id>
 //
 // Editing: right-click a section or a row to edit it in place (Shift+right-click
 // keeps the browser's menu); click the empty space of a list to add an entry.
 // Every save answers with the whole recipe, and the page re-renders from it.
+// Files are handled in the Source List menu; those changes redraw only the photo
+// and the button, so an upload that finishes late can't disturb an open editor.
 
 import { api, HttpError } from "../api";
 import { $, esc, minutes, quantity, stars, tagChips, totalSeconds } from "../dom";
 import { claimEditor, closeEditor, EditError, errorMessage, openEditor, type EditorOptions } from "../editing";
+import { fileName, isDisplayImage, uploadTo } from "../files";
 import { setHeaderInfo } from "../header";
-import { icon } from "../icons";
+import { icon, type IconName } from "../icons";
 import { invalidateIngredients, invalidateTags, loadTags, loadUnits } from "../lookups";
 import { createPopover } from "../popover";
 import { recipeHash, replaceHash } from "../router";
 import { clickWord, editHint } from "../touch";
 import { canView, openViewer } from "../viewer";
-import type { Configuration, IngredientLine, IngredientOption, RecipeDetail, Source } from "../types";
+import type { Configuration, IngredientLine, IngredientOption, RecipeDetail, Source, StoredFile } from "../types";
 import * as edit from "./recipe-edit";
 
 function optionName(o: IngredientOption): string {
@@ -64,13 +68,22 @@ function configLabel(c: Configuration): string {
   return c.name.toLowerCase().includes(servings) ? c.name : `${c.name} · ${servings}`;
 }
 
-function sourceLink(s: Source): string {
-  const label = s.filename || s.description || s.source_type || "Source file";
+function sourceRow(s: Source, chosenImage: string | null): string {
+  const label = fileName(s);
   const detail = [s.source_type, s.filename ? s.description : null].filter(Boolean).join(": ");
-  return `<a class="menu-item" href="${esc(s.url)}" target="_blank" rel="noopener" data-source="${esc(s.id)}">
-    ${icon("description")}<span><span class="menu-label">${esc(label)}</span>${
+  const action = (name: string, iconName: IconName, text: string, title = "") =>
+    `<button type="button" class="link-button" data-file-action="${name}"${title ? ` title="${esc(title)}"` : ""}>${icon(iconName)}<span>${text}</span></button>`;
+  return `<div class="source-row" data-file="${esc(s.id)}"><a class="menu-item" href="${esc(s.url)}" target="_blank" rel="noopener" data-source="${esc(s.id)}">
+    ${icon(isDisplayImage(s) ? "image" : "description")}<span><span class="menu-label">${esc(label)}${
+      s.is_origin ? ` <span class="role-badge">Origin</span>` : ""}${
+      s.is_image ? ` <span class="role-badge">Display image</span>` : ""}</span>${
       detail ? `<span class="menu-detail">${esc(detail)}</span>` : ""}</span>
-  </a>`;
+  </a>
+  <div class="source-actions">
+    ${action("origin", "menu_book", s.is_origin ? "Not the origin" : "Set as origin", "The origin is the document the recipe came from")}
+    ${isDisplayImage(s) ? action("image", "image", s.id === chosenImage ? "Not the display image" : "Use as display image") : ""}
+    ${action("remove", "link_off", "Remove from recipe", "The file itself is kept: see the Files tab")}
+  </div></div>`;
 }
 
 function pickConfiguration(r: RecipeDetail, wanted: string | null | undefined): Configuration | undefined {
@@ -103,6 +116,8 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
   const checked = new Map<string, Set<number>>();
   const pop = createPopover(root, signal);
   const pill = $("#header-info");
+  /** What the Source List button says while files are being uploaded. */
+  let uploading: string | null = null;
 
   api.recipe(id).then(
     (recipe) => {
@@ -179,7 +194,6 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
             <h1 class="recipe-name">${esc(r.name)}${r.is_archived ? ` <span class="archived-pill">Archived</span>` : ""}</h1>
             ${r.description ? `<p class="recipe-desc">${esc(r.description)}</p>` : ""}
           </header>
-          ${r.image_url ? `<div class="recipe-hero" aria-label="Recipe photo"><img src="${esc(r.image_url)}" alt=""></div>` : ""}
           <div class="recipe-body">
             <section class="recipe-section" aria-label="Instructions">
               <h2 class="section-title">Instructions</h2>
@@ -195,8 +209,8 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
             </div>
           </div>
           <footer class="recipe-footer">
-            <button type="button" class="button sources-button" aria-haspopup="true" ${r.sources.length ? "" : "disabled"}>
-              ${icon("menu_book", "icon-secondary")}<span>${r.sources.length ? `Source List (${r.sources.length})` : "No source files"}</span>
+            <button type="button" class="button sources-button" aria-haspopup="true">
+              ${icon("menu_book", "icon-secondary")}<span></span>
             </button>
             <button type="button" class="button config-button" aria-haspopup="true" data-edit="config"
                  title="Choose a configuration · ${EDIT_HINT}">
@@ -210,9 +224,28 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
         </article>
       </div>`;
     root.append(pop.el);
+    showFiles();
     showConfigRows();
     [".ingredients-pane", ".recipe-body"].forEach((s, i) => (root.querySelector(s)!.scrollTop = scroll[i]));
     window.scrollTo(0, pageScroll);
+  }
+
+  /** The photo and the Source List button, which file changes redraw on their own. */
+  function showFiles() {
+    const button = $<HTMLButtonElement>(".sources-button", root);
+    button.disabled = uploading !== null;
+    $("span", button).textContent = uploading ?? `Source List (${r.sources.length})`;
+    root.querySelector(".recipe-hero")?.remove();
+    if (!r.image_url || !r.full_image_url) return;
+    // The wide layout shows it large, so it loads the full file; see .recipe-hero in styles.css.
+    $(".recipe-header", root).insertAdjacentHTML("afterend", `
+      <div class="recipe-hero" role="img" aria-label="Photo of ${esc(r.name)}"><picture>
+        <source media="(min-width: 1200px)" srcset="${esc(r.full_image_url)}">
+        <img src="${esc(r.image_url)}" alt="" loading="lazy">
+      </picture></div>`);
+    const hero = $(".recipe-hero", root);
+    // A file missing from storage leaves the plain background, not a broken frame.
+    $("img", hero).addEventListener("error", () => hero.remove());
   }
 
   /** Show the recipe a save answered with; `configId` picks the configuration to show. */
@@ -451,6 +484,124 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
       </div>`, "above");
   }
 
+  // --- Files ---------------------------------------------------------------------------------
+
+  function sourcesMenu() {
+    pop.toggle($(".sources-button", root), `
+      <div class="popover-title">Source files</div>
+      ${r.sources.length ? r.sources.map((s) => sourceRow(s, r.image_id)).join("") : `<p class="muted">No files yet.</p>`}
+      <div class="menu source-add">
+        <button type="button" class="menu-item" data-file-action="upload">${icon("upload")}<span>Upload files…</span></button>
+        <button type="button" class="menu-item" data-file-action="link">${icon("link")}<span>Link a stored file…</span></button>
+      </div>`, "above");
+  }
+
+  function applyFiles(next: RecipeDetail) {
+    r = next;
+    showFiles();
+  }
+
+  /** Replacing an origin loses which file it was, so ask first. */
+  function mayReplaceOrigin(assetId: string): boolean {
+    const origin = r.sources.find((s) => s.is_origin);
+    return !origin || origin.id === assetId
+      || window.confirm(`“${fileName(origin)}” is this recipe's origin now. Replace it?`);
+  }
+
+  async function changeFile(action: string, source: Source) {
+    let change: () => Promise<RecipeDetail>;
+    if (action === "origin") {
+      if (!source.is_origin && !mayReplaceOrigin(source.id)) return;
+      change = () => api.patchRecipe(r.id, { source_id: source.is_origin ? null : source.id });
+    } else if (action === "image") {
+      change = () => api.patchRecipe(r.id, { image_id: source.id === r.image_id ? null : source.id });
+    } else {
+      if (!window.confirm(`Remove “${fileName(source)}” from this recipe? The file itself is kept, in the Files tab.`)) return;
+      change = () => api.removeFile(r.id, source.id);
+    }
+    try {
+      const next = await change();
+      if (signal.aborted) return;
+      applyFiles(next);
+      pop.close();
+      sourcesMenu(); // still open, with the new state
+    } catch (err) {
+      if (!signal.aborted) window.alert(`Could not change the file: ${(err as Error).message}`);
+    }
+  }
+
+  function chooseUploads() {
+    pop.close();
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.multiple = true;
+    picker.hidden = true;
+    document.body.append(picker); // iOS ignores a picker that isn't in the page
+    picker.addEventListener("change", () => {
+      picker.remove();
+      void upload([...(picker.files ?? [])]);
+    });
+    picker.addEventListener("cancel", () => picker.remove());
+    picker.click();
+  }
+
+  async function upload(chosen: File[]) {
+    if (!chosen.length || uploading !== null) return;
+    const recipeId = r.id;
+    const failed: string[] = [];
+    const elsewhere: StoredFile[] = [];
+    for (const [i, file] of chosen.entries()) {
+      uploading = chosen.length > 1 ? `Uploading ${i + 1} of ${chosen.length}…` : "Uploading…";
+      if (!signal.aborted) showFiles();
+      try {
+        const result = await uploadTo(recipeId, file);
+        r = result.recipe;
+        if (!result.attached && !r.sources.some((s) => s.id === result.file.id)) elsewhere.push(result.file);
+      } catch (err) {
+        failed.push(`${file.name}: ${(err as Error).message}`);
+      }
+    }
+    uploading = null;
+    if (signal.aborted) return;
+    showFiles();
+    if (failed.length) window.alert(`Could not upload:\n${failed.join("\n")}`);
+    for (const file of elsewhere) await offerStored(file);
+  }
+
+  /** An uploaded file that another recipe already has: it can still be the image or the origin. */
+  async function offerStored(file: StoredFile) {
+    const owner = file.references.find((ref) => ref.role === "attachment")?.recipe ?? "another recipe";
+    const known = `“${fileName(file)}” is already stored, attached to “${owner}”.`;
+    let patch;
+    if (isDisplayImage(file) && window.confirm(`${known} Use it as this recipe's display image?`)) patch = { image_id: file.id };
+    else if (window.confirm(`${known} Set it as this recipe's origin?`) && mayReplaceOrigin(file.id)) patch = { source_id: file.id };
+    if (!patch) return;
+    try {
+      const next = await api.patchRecipe(r.id, patch);
+      if (!signal.aborted) applyFiles(next);
+    } catch (err) {
+      if (!signal.aborted) window.alert(`Could not link the file: ${(err as Error).message}`);
+    }
+  }
+
+  function linkStored() {
+    floating($(".sources-button", root), "above", {
+      title: "Link a stored file",
+      fields: edit.linkFields(),
+      submit: { label: "Link", icon: "link" },
+      setup: (form, s) => edit.setupLink(form, new Set(r.sources.map((x) => x.id)), s),
+      save: async (form) => {
+        const { file, role } = edit.readLink(form);
+        if (role === "origin" && !mayReplaceOrigin(file.id)) throw new EditError("The origin was not changed");
+        const free = !file.references.some((ref) => ref.role === "attachment");
+        let next = free ? await api.attachFile(r.id, file.id) : r;
+        if (role === "origin") next = await api.patchRecipe(r.id, { source_id: file.id });
+        if (role === "image") next = await api.patchRecipe(r.id, { image_id: file.id });
+        apply(next);
+      },
+    });
+  }
+
   // --- Events (delegated, so they survive re-renders) -------------------------------------------
 
   function wire() {
@@ -502,9 +653,7 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
         return;
       }
       if (target.closest(".sources-button")) {
-        pop.toggle(target.closest<HTMLElement>(".sources-button")!, `
-          <div class="popover-title">Source files</div>
-          <div class="menu">${r.sources.map(sourceLink).join("")}</div>`, "above");
+        sourcesMenu();
       } else if (target.closest(".config-button")) {
         configMenu();
       } else if (target.closest(".archive-button")) {
@@ -514,6 +663,15 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
 
     // A plain click on a source file opens it in the viewer; Ctrl/⌘/middle click still opens a tab.
     pop.el.addEventListener("click", (e) => {
+      const action = (e.target as HTMLElement).closest<HTMLElement>("[data-file-action]");
+      if (action) {
+        const name = action.dataset.fileAction!;
+        if (name === "upload") return chooseUploads();
+        if (name === "link") return linkStored();
+        const chosen = r.sources.find((s) => s.id === action.closest<HTMLElement>("[data-file]")?.dataset.file);
+        if (chosen) void changeFile(name, chosen);
+        return;
+      }
       const link = (e.target as HTMLElement).closest<HTMLElement>("[data-source]");
       if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       const source = r.sources.find((s) => s.id === link.dataset.source);

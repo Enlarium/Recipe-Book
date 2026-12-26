@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
 import worker, { type Env } from "../src/index.ts";
-import { MAX_BODY_BYTES } from "../src/limits.ts";
+import { MAX_BODY_BYTES, MAX_UPLOAD_BYTES } from "../src/limits.ts";
 
 const ORIGIN = "https://recipes.example.com";
 const realFetch = globalThis.fetch;
@@ -96,6 +96,30 @@ test("large bodies are refused, whatever Content-Length says", async () => {
     method: "PATCH", headers: { Origin: ORIGIN }, body: streamed, duplex: "half",
   } as RequestInit);
   assert.equal(res2.status, 413);
+  assert.equal(calls.length, 0);
+});
+
+test("only the upload route takes a file, up to its own limit", async () => {
+  const file = "x".repeat(MAX_BODY_BYTES + 1);
+  const post = (path: string, length: number | null, method = "POST", origin = ORIGIN) => call(path, {
+    method, headers: { Origin: origin, ...(length === null ? {} : { "Content-Length": String(length) }) }, body: file,
+  });
+  const path = "/api/recipes/abc/attachments";
+  let received = "";
+  backend = async (req) => {
+    received = await req.text();
+    return Response.json({ ok: true }, { status: 201 });
+  };
+  assert.equal((await post(`${path}?filename=a.jpg`, file.length)).status, 201);
+  assert.equal(received, file);
+  assert.equal(calls[0].url, "https://origin.internal/api/recipes/abc/attachments?filename=a.jpg");
+  assert.equal(calls[0].headers.get("X-Recipes-Proxy-Secret"), "s3cret");
+  calls = [];
+  assert.equal((await post(path, MAX_UPLOAD_BYTES + 1)).status, 413);
+  assert.equal((await post(path, null)).status, 411);
+  assert.equal((await post(path, file.length, "POST", "https://evil.example")).status, 403);
+  assert.equal((await post(path, file.length, "PUT")).status, 413);
+  assert.equal((await post(`${path}/def`, file.length)).status, 413);
   assert.equal(calls.length, 0);
 });
 

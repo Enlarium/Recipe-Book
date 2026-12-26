@@ -5,6 +5,7 @@ A household recipe collection, turned from a folder of spreadsheets, Word docume
 - **Import** the original files. Spreadsheets and Word documents are parsed directly; PDFs and photos are read by Claude. Every recipe keeps a link to its original.
 - **Search** by name (typos and accents forgiven), and filter by season, category, equipment, ingredients (required, rejected or optional), total time and units. Results come in a random order, so a search doubles as "pick something for me".
 - **Edit** recipes in place: ingredients with substitutions, separate configurations for different batch sizes, steps, tags, rating and times. Manage the ingredients, tags and units on their own tabs.
+- **Attach** files to recipes: upload documents and photos, mark the one a recipe came from, choose its display image, and clean up files nothing uses.
 - **Back up** the database and every stored file to a zip, on a schedule.
 
 ## How it fits together
@@ -50,7 +51,7 @@ The full walkthrough is in [Local setup](docs/local-setup.md).
 **Using it**
 
 - [Local setup](docs/local-setup.md): from checkout to a running system
-- [Web interface](docs/guides/web-interface.md): searching, editing, the list tabs
+- [Web interface](docs/interface.md): everything the interface does and how to use it
 - [Importing recipes](docs/guides/importing.md): porting the original files
 - [Backups](docs/guides/backups.md): creating, rotating and restoring
 - [Troubleshooting](docs/troubleshooting.md)

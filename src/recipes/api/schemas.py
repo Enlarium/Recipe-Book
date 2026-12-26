@@ -1,11 +1,13 @@
 """Request and response models: the API's public shape, independent of the table layout."""
 
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from recipes.storage.files import DISPLAY_TYPES
 from recipes.storage.models import (
     ConfigurationIngredientOption,
     ConfigurationIngredientPosition,
@@ -16,6 +18,7 @@ from recipes.storage.models import (
     Tag,
     Unit,
 )
+from recipes.storage.repository import AssetReference
 
 
 def asset_url(asset_id: uuid.UUID) -> str:
@@ -138,9 +141,13 @@ class SourceOut(BaseModel):
     source_type: str | None
     description: str | None
     url: str
+    #: The recipe's origin: the document it came from.
+    is_origin: bool = False
+    #: The recipe's display image, chosen or automatic.
+    is_image: bool = False
 
     @classmethod
-    def of(cls, a: RecipeAsset) -> "SourceOut":
+    def of(cls, a: RecipeAsset, *, is_origin: bool = False, is_image: bool = False) -> "SourceOut":
         return cls(
             id=a.id,
             filename=a.original_filename,
@@ -148,6 +155,8 @@ class SourceOut(BaseModel):
             source_type=a.source_type,
             description=a.description,
             url=asset_url(a.id),
+            is_origin=is_origin,
+            is_image=is_image,
         )
 
 
@@ -156,20 +165,27 @@ class RecipeDetail(RecipeSummary):
     configurations: list[ConfigurationOut]
     instructions: list[str]
     sources: list[SourceOut]
+    #: The chosen display image; null when it is automatic (the first photo) or there is none.
+    image_id: uuid.UUID | None
+    #: The display image in full size (``image_url`` is its thumbnail).
+    full_image_url: str | None
 
     @classmethod
     def of(cls, r: Recipe, image_id: uuid.UUID | None = None) -> "RecipeDetail":
         # The recipe's own source document first, then its other files.
         assets = list(r.assets)
-        if r.source is not None and r.source not in assets:
-            assets.insert(0, r.source)
+        for linked in (r.source, r.image):
+            if linked is not None and linked not in assets:
+                assets.append(linked)
         assets.sort(key=lambda a: a.id != r.source_id)
         return cls(
             **RecipeSummary.of(r, image_id).model_dump(),
             notes=r.notes,
             configurations=[ConfigurationOut.of(c, r.default_configuration_id) for c in r.configurations],
             instructions=[i.instruction for i in r.instructions],
-            sources=[SourceOut.of(a) for a in assets],
+            sources=[SourceOut.of(a, is_origin=a.id == r.source_id, is_image=a.id == image_id) for a in assets],
+            image_id=r.image_id,
+            full_image_url=asset_url(image_id) if image_id else None,
         )
 
 
@@ -254,6 +270,10 @@ class RecipePatch(_In):
     cooking_time_seconds: Seconds | None = None
     resting_time_seconds: Seconds | None = None
     default_configuration_id: uuid.UUID | None = None
+    #: The file the recipe came from; null clears it.
+    source_id: uuid.UUID | None = None
+    #: The display image; null goes back to the automatic choice.
+    image_id: uuid.UUID | None = None
     tag_ids: list[uuid.UUID] | None = None
     #: Tags to add by name, alongside ``tag_ids`` (which must then be given).
     new_tags: list[TagNameIn] | None = None
@@ -420,3 +440,56 @@ class TagIn(_In):
 class NewTagIn(TagIn):
     #: The tag category's name, e.g. "Season".
     category: Name
+
+
+# --- Files --------------------------------------------------------------------------
+
+
+class FileReferenceOut(BaseModel):
+    recipe_id: uuid.UUID
+    recipe: str
+    is_archived: bool
+    role: Literal["attachment", "origin", "image"]
+
+
+class FileOut(BaseModel):
+    """A stored file and every use recipes make of it."""
+
+    id: uuid.UUID
+    filename: str | None
+    content_type: str | None
+    size: int | None
+    source_type: str | None
+    description: str | None
+    created_at: datetime
+    url: str
+    #: Images a browser can show; null for anything else.
+    thumbnail_url: str | None
+    references: list[FileReferenceOut]
+    #: "delete", or null while any recipe (archived ones too) uses it.
+    removal: Removal
+
+    @classmethod
+    def of(cls, a: RecipeAsset, references: list[AssetReference]) -> "FileOut":
+        return cls(
+            id=a.id,
+            filename=a.original_filename,
+            content_type=a.content_type,
+            size=a.file_size_bytes,
+            source_type=a.source_type,
+            description=a.description,
+            created_at=a.created_at,
+            url=asset_url(a.id),
+            thumbnail_url=thumbnail_url(a.id) if a.content_type in DISPLAY_TYPES else None,
+            references=[FileReferenceOut(**vars(r)) for r in references],
+            removal=None if references else "delete",
+        )
+
+
+class UploadOut(BaseModel):
+    #: The stored file: the new one, or the record of an identical file.
+    file: FileOut
+    #: False when the file already belongs to another recipe: it stays there, and this
+    #: recipe can still use it as its origin or display image (PATCH the recipe).
+    attached: bool
+    recipe: RecipeDetail

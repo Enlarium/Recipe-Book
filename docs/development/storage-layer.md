@@ -45,7 +45,9 @@
 
 **Files**
 
-- `register_asset`, `attach_asset`, `get_asset`, `list_orphan_assets`, `recipe_thumbnails`.
+- `register_asset`, `attach_asset`, `get_asset`, `list_orphan_assets`, `recipe_thumbnails` (the display images).
+- `asset_with_checksum`, `find_assets`, `asset_references` (every use of a file: attachment, origin or image), `detach_asset`, and `delete_assets`, which refuses the whole batch if any file is in use and leaves deleting the stored files to the caller, after the commit.
+- In `files.py`, `Upload` receives a file in pieces, so an upload is never whole in memory; `save_thumbnail` and `delete_object` complete the set.
 
 **Constraints**
 

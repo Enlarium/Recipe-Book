@@ -1029,6 +1029,33 @@ body[data-view="login"] .tabs { visibility: hidden; }
 }
 .merge-choices .check { align-items: center; }
 
+/* Files tab, and the Source List menu on a recipe. */
+.file-icon { border-radius: var(--r-sm); overflow: hidden; }
+.file-icon img { width: 100%; height: 100%; object-fit: cover; }
+.uses-button { border: 1px solid var(--outline-variant); cursor: pointer; }
+.uses-button:hover { border-color: var(--outline); }
+.count-badge.unused { background: none; color: var(--on-surface-variant); }
+.unused-toggle { padding: var(--g-xs); align-items: center; border-radius: var(--r-sm); font: 500 13px/18px var(--font-body); }
+.source-row + .source-row { border-top: 1px solid var(--outline-variant); }
+.source-row .menu-label { overflow-wrap: anywhere; }
+.source-actions { display: flex; flex-wrap: wrap; gap: var(--g-xs) var(--g-md); padding: 0 var(--g-lg) var(--g-sm) 42px; }
+.source-add { margin-top: var(--g-xs); padding-top: var(--g-xs); border-top: 1px solid var(--outline-variant); }
+button.menu-item { width: 100%; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+button.menu-item:hover { background: var(--surface-container); }
+.role-badge {
+  display: inline-block;
+  padding: 0 var(--g-xs);
+  border-radius: var(--r-xs);
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+  font: 500 11px/16px var(--font-body);
+  white-space: nowrap;
+}
+.file-choices { max-height: 240px; overflow-y: auto; border: 1px solid var(--outline-variant); border-radius: var(--r-md); }
+.file-choices p { margin: var(--g-sm) var(--g-lg); }
+.file-choices .menu-label { overflow-wrap: anywhere; }
+.file-choices [aria-checked="true"] { background: var(--secondary-container); color: var(--on-secondary-container); }
+
 /* Ingredient editor: other names, one row each. */
 .alias-list { display: flex; flex-direction: column; gap: var(--g-sm); margin: 0; padding: 0; border: 0; min-width: 0; }
 .alias-list > legend { padding: 0; margin-bottom: 2px; }
@@ -1165,9 +1192,38 @@ body[data-view="login"] .tabs { visibility: hidden; }
 /* --- Wide layout only ---------------------------------------------------------- */
 
 @media (min-width: 1024px) {
-  .mobile-bar, .drawer-rule, .label-short, .pill-short, .select-toggle, .recipe-hero, .delete-reason { display: none; }
+  .mobile-bar, .drawer-rule, .label-short, .pill-short, .select-toggle, .delete-reason { display: none; }
   .filter-drawer, .catalog-options { display: contents; }
 }
+
+/* The recipe's photo takes the space right of the instructions, cropped to fit; without
+   one the background stays plain. A window with no room for both leaves the photo out.
+   (The full-size file is chosen at the same width: showFiles in views/recipe.ts.) */
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .recipe-hero { display: none; }
+  /* Seven tabs, the brand and the pill share this row. */
+  .brand-name { white-space: nowrap; }
+  .tab { padding: var(--g-sm) 10px; }
+  .pill-long { display: none; }
+  .pill-short { display: inline; }
+  #header-info { white-space: nowrap; }
+}
+@media (min-width: 1200px) {
+  .recipe-main:has(.recipe-hero) { grid-template-columns: calc(65ch + 2 * var(--g-xl) + 16px) minmax(0, 1fr); }
+  .recipe-main > :is(.recipe-header, .recipe-footer) { grid-column: 1 / -1; }
+  .recipe-main:has(.recipe-hero) > .recipe-body { grid-column: 1; grid-row: 2; }
+  .recipe-hero { grid-column: 2; grid-row: 2; min-height: 0; padding: var(--section) var(--g-xl) var(--g-xl) 0; }
+  .recipe-hero img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--r-lg);
+    background: var(--surface-container);
+  }
+}
+.recipe-hero picture { display: contents; }
 
 /* --- Narrow layout (interface/*_mobile) -------------------------------------------
    One column, and the document scrolls rather than the panes. The header keeps
@@ -1271,7 +1327,7 @@ body[data-view="login"] .tabs { visibility: hidden; }
   .catalog-page .sidebar-actions { display: contents; }
   .catalog-page .search-row { grid-column: 1; grid-row: 1; }
   .catalog-page .create-new { grid-column: 2; grid-row: 1; }
-  .catalog-page.archived-view .search-row { grid-column: 1 / -1; }
+  .catalog-page:is(.archived-view, .no-create) .search-row { grid-column: 1 / -1; }
   .catalog-page :is(.catalog-hint, .catalog-options, .catalog-note, .merge-button, .restore-button, .delete-button) { grid-column: 1 / -1; }
   .delete-reason { color: var(--on-surface-variant); }
   .catalog-options { display: flex; align-items: center; justify-content: space-between; gap: var(--g-sm); min-height: 30px; }

@@ -28,7 +28,7 @@ Behind the Cloudflare Worker, `server.proxy_secret` adds a check in front of all
 | `GET /api/ingredients?id=…&id=…` | Ingredients by id |
 | `GET /api/units` | Units of measure |
 | `GET /api/assets/{id}` | A stored file: images and PDFs inline, other types as downloads. The checksum is the `ETag`, so a repeat request can get `304` |
-| `GET /api/assets/{id}/thumbnail` | A photo's small WebP copy, or the photo itself if there is none (`recipes thumbnails` makes them) |
+| `GET /api/assets/{id}/thumbnail` | A photo's small WebP copy, or the photo itself if there is none (the importer, the uploading browser or `recipes thumbnails` makes them) |
 
 ## Searching
 
@@ -59,7 +59,7 @@ Each of these answers with the whole recipe as it now stands, like `GET /api/rec
 | Endpoint | Description |
 |:--|:--|
 | `POST /api/recipes` `{"name": …}` | Create a recipe with only a name and one empty default configuration, "Original" (201). Names need not be unique |
-| `PATCH /api/recipes/{id}` | Change name, description, notes, rating, times, default configuration and/or tags (`tag_ids` replaces them; `new_tags: [{category, name}]` adds tags by name alongside, reusing a tag of that name in any case, reviving an archived one, or creating it; it needs `tag_ids`). Fields left out stay. `is_archived: true` archives the recipe; `false` restores it, together with any archived ingredient or tag it uses |
+| `PATCH /api/recipes/{id}` | Change name, description, notes, rating, times, default configuration, origin (`source_id`), display image (`image_id`) and/or tags (`tag_ids` replaces them; `new_tags: [{category, name}]` adds tags by name alongside, reusing a tag of that name in any case, reviving an archived one, or creating it; it needs `tag_ids`). Fields left out stay. `source_id` and `image_id` name stored files, attached to this recipe or not, and `null` clears them; the image must be a type browsers show, and without one the first file with `source_type` `photo` is used. `is_archived: true` archives the recipe; `false` restores it, together with any archived ingredient or tag it uses |
 | `PUT /api/recipes/{id}/instructions` `{"instructions": […]}` | Replace the steps, in order |
 | `PUT /api/recipes/{id}/configurations/{cid}` | Change a configuration's name, description and servings; `make_default` makes it the default. With `ingredients`, replace its lines |
 | `POST /api/recipes/{id}/configurations` | Add a configuration (201). Without `ingredients`, `copy_from` copies the lines of another |
@@ -68,6 +68,20 @@ Each of these answers with the whole recipe as it now stands, like `GET /api/rec
 An ingredient line is `{option, substitutions, line_notes}`. Each option names an `ingredient_id`, or an `ingredient_name` that is created if it doesn't exist yet, plus optional `quantity`, `unit_id`, `preparation` and notes.
 
 Deleting recipes isn't supported yet.
+
+## Files
+
+A file is attached to one recipe at most. Any recipe can also use it as its origin or display image. In `GET /api/recipes/{id}`, `sources` lists them all, each with `is_origin` and `is_image`.
+
+| Endpoint | Description |
+|:--|:--|
+| `POST /api/recipes/{id}/attachments?filename=…` | Store the request body (the file itself, not a form) and attach it (201). Up to 25 MB, else 413. Answers `{file, attached, recipe}`. An identical stored file is reused; `attached` is false when it belongs to another recipe |
+| `PUT /api/recipes/{id}/attachments/{asset_id}` | Attach a stored file that is free (422 when another recipe has it). Answers with the recipe |
+| `DELETE /api/recipes/{id}/attachments/{asset_id}` | Unlink a file from the recipe in every role; the file stays stored. Answers with the recipe |
+| `GET /api/assets?q=…&unattached=1&limit=…` | Stored files by name, newest first, up to `limit` (default 50) |
+| `PUT /api/assets/{id}/thumbnail` | Keep a WebP thumbnail made by the browser, up to 200 KB (204). An existing one stays |
+| `GET /api/manage/files` | Every stored file, with `references` (`recipe_id`, `recipe`, `is_archived`, and `role`: `attachment`, `origin` or `image`) and `removal` (`"delete"`, or `null` while anything uses it) |
+| `POST /api/manage/files/delete` `{ids}` | Delete unused files from the database and from storage. If any is in use, archived recipes included, nothing changes (422). Answers `{deleted, archived}` |
 
 ## Managing ingredients, tags and units
 
@@ -103,6 +117,7 @@ A parent may not be the item itself or one of its descendants. Invalid changes, 
 | 403 | `server.proxy_secret` is set and the request doesn't carry it |
 | 404 | Unknown id |
 | 409 | Deleting a recipe's last configuration |
+| 413 | An upload over 25 MB, or a thumbnail over 200 KB |
 | 422 | Invalid parameters or body |
 | 429 | Too many failed logins |
 | 503 | Authentication isn't configured |

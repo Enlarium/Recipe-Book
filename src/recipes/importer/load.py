@@ -41,7 +41,14 @@ class LoadReport:
 
 
 def known_checksums(session: Session) -> set[str]:
-    return set(session.scalars(select(RecipeAsset.checksum).where(RecipeAsset.checksum.is_not(None))))
+    """Files the importer has already loaded. Those only uploaded in the web interface
+    don't count: nothing has read a recipe from them yet."""
+    return set(session.scalars(
+        select(RecipeAsset.checksum).where(
+            RecipeAsset.checksum.is_not(None),
+            RecipeAsset.source_type.is_distinct_from(repo.UPLOAD_SOURCE_TYPE),
+        )
+    ))
 
 
 def known_ingredients(session: Session) -> dict[str, str]:
@@ -70,6 +77,8 @@ class Loader:
     def asset_for(self, entry: ManifestEntry, *, source_type: str = "original document") -> RecipeAsset:
         existing = self.s.scalars(select(RecipeAsset).where(RecipeAsset.checksum == entry.sha256)).first()
         if existing is not None:
+            if existing.source_type == repo.UPLOAD_SOURCE_TYPE:
+                existing.source_type = source_type  # imported now: see known_checksums
             return existing
         stored = files.put(Path(entry.path), sha256=entry.sha256)
         self.report.assets += 1

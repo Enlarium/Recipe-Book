@@ -139,6 +139,16 @@ class Recipe(Base):
             name="fk_recipe_source_id",
         ),
     )
+    #: The chosen display image; empty: the first attached photo, if any.
+    image_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "recipe_asset.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_recipe_image_id",
+        ),
+    )
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -172,6 +182,9 @@ class Recipe(Base):
     )
     source: Mapped["RecipeAsset | None"] = relationship(
         foreign_keys=[source_id], viewonly=True
+    )
+    image: Mapped["RecipeAsset | None"] = relationship(
+        foreign_keys=[image_id], viewonly=True
     )
     assets: Mapped[list["RecipeAsset"]] = relationship(
         foreign_keys="RecipeAsset.recipe_id",

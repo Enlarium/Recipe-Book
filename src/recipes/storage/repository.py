@@ -267,6 +267,7 @@ def get_recipe(session: Session, recipe_id: uuid.UUID) -> Recipe:
             selectinload(Recipe.tags).selectinload(Tag.category),
             selectinload(Recipe.assets),
             selectinload(Recipe.source),
+            selectinload(Recipe.image),
         )
     )
     recipe = session.scalars(stmt).one_or_none()
@@ -492,8 +493,9 @@ PHOTO_SOURCE_TYPE = "photo"
 
 
 def recipe_thumbnails(session: Session, recipe_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
-    """For each recipe that has one, the id of its first photo asset (an image
-    whose ``source_type`` is ``photo``). Scans of recipe pages don't count."""
+    """For each recipe that has one, the id of its display image: the chosen one
+    (``image_id``), else its first photo asset (an image whose ``source_type`` is
+    ``photo``). Scans of recipe pages don't count."""
     ids = list(recipe_ids)
     if not ids:
         return {}
@@ -506,7 +508,8 @@ def recipe_thumbnails(session: Session, recipe_ids: Iterable[uuid.UUID]) -> dict
         )
         .order_by(RecipeAsset.recipe_id, RecipeAsset.created_at, RecipeAsset.id)
     )
-    thumbs: dict[uuid.UUID, uuid.UUID] = {}
+    chosen = select(Recipe.id, Recipe.image_id).where(Recipe.id.in_(ids), Recipe.image_id.is_not(None))
+    thumbs: dict[uuid.UUID, uuid.UUID] = {r: a for r, a in session.execute(chosen)}
     for recipe_id, asset_id in rows:
         thumbs.setdefault(recipe_id, asset_id)
     return thumbs
@@ -523,6 +526,7 @@ _UPDATABLE_RECIPE_FIELDS = frozenset(
         "rating",
         "default_configuration_id",
         "source_id",
+        "image_id",
     }
 )
 
@@ -1289,15 +1293,112 @@ def get_asset(session: Session, asset_id: uuid.UUID) -> RecipeAsset:
 
 
 def list_orphan_assets(session: Session) -> list[RecipeAsset]:
-    """Assets not attached to (or the source of) any recipe, oldest first.
+    """Assets not attached to (or the source or image of) any recipe, oldest first.
 
     Intended for an administrative cleanup process; nothing is deleted here.
     """
-    referenced_as_source = exists().where(Recipe.source_id == RecipeAsset.id)
+    referenced = exists().where(or_(Recipe.source_id == RecipeAsset.id, Recipe.image_id == RecipeAsset.id))
     return list(
         session.scalars(
             select(RecipeAsset)
-            .where(RecipeAsset.recipe_id.is_(None), ~referenced_as_source)
+            .where(RecipeAsset.recipe_id.is_(None), ~referenced)
             .order_by(RecipeAsset.created_at, RecipeAsset.id)
         )
     )
+
+
+#: ``source_type`` of files added in the web interface. The importer has not read them.
+UPLOAD_SOURCE_TYPE = "attachment"
+
+
+def asset_with_checksum(session: Session, checksum: str) -> RecipeAsset | None:
+    return session.scalars(
+        select(RecipeAsset).where(RecipeAsset.checksum == checksum).order_by(RecipeAsset.created_at).limit(1)
+    ).first()
+
+
+def find_assets(
+    session: Session, query: str = "", *, unattached: bool = False, limit: int | None = None
+) -> list[RecipeAsset]:
+    """Stored files whose name contains ``query``, newest first; with
+    ``unattached``, only those not attached to a recipe."""
+    stmt = select(RecipeAsset).order_by(RecipeAsset.created_at.desc(), RecipeAsset.id)
+    if query.strip():
+        pattern = f"%{_escape_like(query.strip())}%"
+        stmt = stmt.where(
+            or_(RecipeAsset.original_filename.ilike(pattern), RecipeAsset.description.ilike(pattern))
+        )
+    if unattached:
+        stmt = stmt.where(RecipeAsset.recipe_id.is_(None))
+    return list(session.scalars(stmt.limit(limit)))
+
+
+@dataclass
+class AssetReference:
+    """One use of a file by a recipe."""
+
+    recipe_id: uuid.UUID
+    recipe: str
+    is_archived: bool
+    #: "attachment" (in the recipe's file list), "origin" or "image" (its chosen display image).
+    role: str
+
+
+def asset_references(
+    session: Session, asset_ids: Iterable[uuid.UUID] | None = None
+) -> dict[uuid.UUID, list[AssetReference]]:
+    """Every use of each file, by recipe name. Files nothing uses are left out."""
+    ids = None if asset_ids is None else list(asset_ids)
+    attached = select(RecipeAsset.id, Recipe.id, Recipe.name, Recipe.is_archived).join(
+        Recipe, Recipe.id == RecipeAsset.recipe_id
+    )
+    if ids is not None:
+        attached = attached.where(RecipeAsset.id.in_(ids))
+    queries = [("attachment", attached)]
+    for role, column in (("origin", Recipe.source_id), ("image", Recipe.image_id)):
+        stmt = select(column, Recipe.id, Recipe.name, Recipe.is_archived).where(column.is_not(None))
+        queries.append((role, stmt if ids is None else stmt.where(column.in_(ids))))
+    out: dict[uuid.UUID, list[AssetReference]] = {}
+    for role, stmt in queries:
+        for asset_id, recipe_id, name, archived in session.execute(stmt):
+            out.setdefault(asset_id, []).append(AssetReference(recipe_id, name, archived, role))
+    for refs in out.values():
+        refs.sort(key=lambda r: (r.recipe.lower(), str(r.recipe_id)))  # stable: roles keep their order
+    return out
+
+
+def detach_asset(session: Session, recipe_id: uuid.UUID, asset_id: uuid.UUID) -> None:
+    """Remove a file from a recipe in every role. The file itself is kept."""
+    recipe = _get(session, Recipe, recipe_id)
+    asset = _get(session, RecipeAsset, asset_id)
+    if recipe_id != asset.recipe_id and asset_id not in (recipe.source_id, recipe.image_id):
+        raise NotFound("That file doesn't belong to this recipe")
+    if asset.recipe_id == recipe_id:
+        asset.recipe_id = None
+    if recipe.source_id == asset_id:
+        recipe.source_id = None
+    if recipe.image_id == asset_id:
+        recipe.image_id = None
+    session.flush()
+
+
+def delete_assets(session: Session, ids: Iterable[uuid.UUID]) -> list[tuple[str, str | None]]:
+    """Delete the records of files no recipe uses, archived recipes included; all
+    or nothing. Returns ``(object_key, checksum)`` of each: the caller deletes the
+    stored files, after committing."""
+    wanted = list(dict.fromkeys(ids))
+    # Locking the rows keeps a recipe from linking one between the check and the delete.
+    assets = list(session.scalars(
+        select(RecipeAsset).where(RecipeAsset.id.in_(wanted)).order_by(RecipeAsset.id).with_for_update()
+    ))
+    if len(assets) != len(wanted):
+        raise NotFound("One of those files no longer exists")
+    used = asset_references(session, wanted)
+    in_use = [a.original_filename or a.object_key for a in assets if a.id in used]
+    if in_use:
+        raise ValueError(f"Still in use, so nothing was deleted: {', '.join(sorted(in_use, key=str.lower))}")
+    removed = [(a.object_key, a.checksum) for a in assets]
+    for asset in assets:
+        session.delete(asset)
+    session.flush()
+    return removed

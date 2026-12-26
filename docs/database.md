@@ -14,6 +14,7 @@ recipe 1──* recipe_configuration 1──* configuration_ingredient_position
 recipe 1──* recipe_instruction
 recipe ──default_configuration_id──> recipe_configuration   (must be one of its own)
 recipe ──source_id──> recipe_asset          (the original document)
+recipe ──image_id──> recipe_asset           (the display image)
 recipe_asset ──recipe_id (nullable)──> recipe
 
 ingredient ──parent──> ingredient
@@ -111,6 +112,7 @@ Unique index `uq_ingredient_alias_alias_lower` on `lower(alias)`.
 | `resting_time_seconds` | INTEGER | | `>= 0` |
 | `default_configuration_id` | UUID | | With `id`, → `recipe_configuration (id, recipe_id)`; see below |
 | `source_id` | UUID | | → `recipe_asset.id`, `ON DELETE SET NULL`: the original document |
+| `image_id` | UUID | | → `recipe_asset.id`, `ON DELETE SET NULL`: the chosen display image. Empty: the first attached file with `source_type` `photo`, if any |
 | `created_at` | TIMESTAMPTZ | yes | Default `now()` |
 | `updated_at` | TIMESTAMPTZ | yes | Default `now()`; set by trigger on every update |
 | `is_archived` | BOOLEAN | yes | Default `false` |
@@ -184,7 +186,7 @@ Primary key `(recipe_id, tag_id)`.
 | `content_type` | TEXT | | MIME type |
 | `file_size_bytes` | BIGINT | | `>= 0` |
 | `checksum` | TEXT | | File integrity hash |
-| `source_type` | TEXT | | Original document, photograph, attachment… |
+| `source_type` | TEXT | | `original document…` (imported), `photo`, or `attachment` (uploaded in the web interface; the importer still reads such a file if it is given one) |
 | `description` | TEXT | | |
 | `created_at` | TIMESTAMPTZ | yes | Default `now()` |
 

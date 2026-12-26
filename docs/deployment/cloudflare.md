@@ -5,7 +5,7 @@ The web interface runs as a Cloudflare Worker. recipes-server and PostgreSQL sta
 ```
 browser ──https──> Worker (recipes.example.com)
                      ├─ /, /app-*.js, /fonts/…   static assets, never reach the VM
-                     └─ /api/*  rate limit, Origin check, size cap, add secret
+                     └─ /api/*  rate limit, Origin check, size cap (256 KB; uploads 25 MB), add secret
                                   │
                                   └─https──> Cloudflare Tunnel (recipes-origin.example.com)
                                                └─> cloudflared on the VM ─> 127.0.0.1:8000 recipes-server
@@ -89,8 +89,8 @@ cd worker && npm run dev                 # http://localhost:8787
 |:--|:--|:--|
 | Login attempts per visitor | 10 / minute (and the server's own 5 failures / 15 min) | `wrangler.jsonc` `LOGIN_LIMIT` |
 | API requests per visitor | 300 / minute | `wrangler.jsonc` `API_LIMIT` |
-| Request body | 256 KiB | `src/limits.ts` |
-| Backend time limit | 30 s → 504 | `src/limits.ts` |
+| Request body | 256 KiB; 25 MiB on the upload route, streamed through | `src/limits.ts` |
+| Backend time limit | 30 s → 504; 5 minutes for an upload | `src/limits.ts` |
 | Writes (POST/PUT/PATCH/DELETE) | only with `Origin` = this site | `src/index.ts` |
 | Backend down | 502 JSON the page shows; GETs retried once | `src/index.ts` |
 | API caching | `no-store` unless the server says otherwise (files: `private`) | `src/index.ts` |

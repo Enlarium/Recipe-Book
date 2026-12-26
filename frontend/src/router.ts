@@ -1,11 +1,11 @@
 // Hash routes: #/search?<filters>, #/recipe/<id>?config=<id>, #/login?next=<hash>,
 // and the list tabs #/<kind>?q=&sort= (kind: categories, seasons, equipment,
-// ingredients, units).
+// ingredients, units, files).
 // Filter edits replace the current history entry; opening a recipe pushes one,
 // so the header's back/forward arrows move between pages, not keystrokes.
 
 /** The list tabs, in the order the header shows them. */
-export const CATALOG_KINDS = ["categories", "seasons", "equipment", "ingredients", "units"] as const;
+export const CATALOG_KINDS = ["categories", "seasons", "equipment", "ingredients", "units", "files"] as const;
 export type CatalogKind = (typeof CATALOG_KINDS)[number];
 
 export function isCatalogKind(value: string): value is CatalogKind {

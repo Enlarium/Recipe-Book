@@ -28,6 +28,10 @@ import rotateRight from "@material-symbols/svg-400/outlined/rotate_right.svg";
 import description from "@material-symbols/svg-400/outlined/description.svg";
 import arrowDown from "@material-symbols/svg-400/outlined/keyboard_arrow_down.svg";
 import arrowUp from "@material-symbols/svg-400/outlined/keyboard_arrow_up.svg";
+import image from "@material-symbols/svg-400/outlined/image.svg";
+import link from "@material-symbols/svg-400/outlined/link.svg";
+import linkOff from "@material-symbols/svg-400/outlined/link_off.svg";
+import upload from "@material-symbols/svg-400/outlined/upload.svg";
 import logout from "@material-symbols/svg-400/outlined/logout.svg";
 import menuBook from "@material-symbols/svg-400/outlined/menu_book.svg";
 import schedule from "@material-symbols/svg-400/outlined/schedule.svg";
@@ -35,7 +39,8 @@ import search from "@material-symbols/svg-400/outlined/search.svg";
 import tune from "@material-symbols/svg-400/outlined/tune.svg";
 
 const ICONS = {
-  add, archive, unarchive, block, check, close, description, download, edit, logout, merge, restaurant, schedule, search, skillet, sort, tag, tune,
+  add, archive, unarchive, block, check, close, description, download, edit, image, link, logout, merge, restaurant, schedule, search, skillet, sort, tag, tune, upload,
+  link_off: linkOff,
   arrow_drop_down: arrowDropDown,
   calendar_month: calendarMonth,
   sort_by_alpha: sortByAlpha,

@@ -508,6 +508,7 @@ def restore_backup(
     """
     from alembic import command
     from alembic.migration import MigrationContext
+    from sqlalchemy import text
 
     from recipes.storage.migrate import alembic_config
 
@@ -528,6 +529,9 @@ def restore_backup(
             _migrate_to(conn, cfg, manifest["schema_revision"])
             _truncate(conn)  # reference data inserted by the migrations comes from the backup instead
             _load_rows(conn, zf, manifest)
+            # Newer migrations may alter these tables, which PostgreSQL refuses while
+            # the deferred checks on the loaded rows are still queued: run those now.
+            conn.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
             command.upgrade(cfg, "head")
             head = MigrationContext.configure(conn).get_current_revision()
             # Files go first: if the commit then fails, the extra files are harmless.

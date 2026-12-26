@@ -9,6 +9,8 @@ from ``./recipes.toml``.
 """
 
 import mimetypes
+import re
+import threading
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -18,6 +20,7 @@ from typing import Annotated
 
 import anyio.to_thread
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -30,6 +33,7 @@ from .proxy import ProxyGuard
 from .static import BuiltFiles
 from .schemas import (
     ConfigurationIn,
+    FileOut,
     IngredientDetailOut,
     IngredientIn,
     IngredientOut,
@@ -54,6 +58,7 @@ from .schemas import (
     UnitDetailOut,
     UnitIn,
     UnitOut,
+    UploadOut,
 )
 
 #: The built web interface (frontend/build.mjs writes it).
@@ -171,6 +176,9 @@ def get_recipe(session: SessionDep, recipe_id: uuid.UUID):
 
 
 def _detail(session: Session, recipe_id: uuid.UUID) -> RecipeDetail:
+    # A commit doesn't expire what the session has loaded (make_session_factory), so a
+    # recipe read before the change would still show its old files.
+    session.expire_all()
     recipe = repository.get_recipe(session, recipe_id)
     thumbs = repository.recipe_thumbnails(session, [recipe.id])
     return RecipeDetail.of(recipe, thumbs.get(recipe.id))
@@ -183,6 +191,7 @@ _DUPLICATE_MESSAGES = {
     "uq_unit_name": "Another unit already has that name",
     "uq_unit_abbreviation": "Another unit already uses that abbreviation",
     "uq_tag_category_id_name_lower": "That name is already taken in this list",
+    "uq_recipe_asset_object_key": "The same file was just uploaded; try again",
 }
 
 
@@ -293,6 +302,9 @@ def create_recipe(session: SessionDep, body: NewRecipeIn):
 
 @api.patch("/recipes/{recipe_id}", response_model=RecipeDetail)
 def edit_recipe(session: SessionDep, recipe_id: uuid.UUID, body: RecipePatch):
+    for asset_id, is_image in ((body.source_id, False), (body.image_id, True)):
+        if asset_id is not None:
+            _check_linkable(session, asset_id, is_image)
     recipe = _recipe(session, recipe_id)
     fields = {k: getattr(body, k) for k in body.model_fields_set if k not in ("tag_ids", "new_tags", "is_archived")}
     default_id = fields.get("default_configuration_id")
@@ -650,6 +662,15 @@ def _asset_file(session: Session, asset_id: uuid.UUID):
 ASSET_CACHE = "private, max-age=2592000"
 
 
+def _check_linkable(session: Session, asset_id: uuid.UUID, as_image: bool) -> None:
+    try:
+        asset = repository.get_asset(session, asset_id)
+    except repository.NotFound:
+        raise HTTPException(status_code=422, detail="That file no longer exists") from None
+    if as_image and asset.content_type not in files.DISPLAY_TYPES:
+        raise HTTPException(status_code=422, detail="The display image must be a picture browsers can show")
+
+
 def _not_modified(request: Request, etag: str | None) -> bool:
     if etag is None:
         return False
@@ -694,6 +715,162 @@ def get_asset_thumbnail(request: Request, session: SessionDep, asset_id: uuid.UU
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
     return FileResponse(thumb, media_type="image/webp", headers=headers, content_disposition_type="inline")
+
+
+# --- Files: uploading, linking, removing ----------------------------------------------
+
+#: The largest upload. The Worker has the same limit (worker/src/limits.ts).
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_THUMBNAIL_BYTES = 200 * 1024
+#: Keeps "store this file" and "delete that file" apart when they are the same file.
+_file_lock = threading.Lock()
+
+
+def _clean_filename(raw: str) -> str:
+    name = re.sub(r"[\x00-\x1f\x7f]", "", re.split(r"[/\\]", raw)[-1]).strip()
+    if len(name) > 200:  # keep the extension
+        stem, dot, ext = name.rpartition(".")
+        name = f"{stem[:180]}.{ext}" if dot and len(ext) <= 10 else name[:200]
+    return name or "file"
+
+
+async def _receive(request: Request, write, limit: int, message: str) -> None:
+    """Pass the request body to ``write`` in pieces; 413 past ``limit`` bytes."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status_code=413, detail=message)
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(status_code=413, detail=message)
+        if chunk:
+            write(chunk)
+
+
+def _file_out(session: Session, asset) -> FileOut:
+    return FileOut.of(asset, repository.asset_references(session, [asset.id]).get(asset.id, []))
+
+
+def _keep_upload(session: Session, recipe_id: uuid.UUID, upload: files.Upload, filename: str) -> UploadOut:
+    def change():
+        asset = repository.asset_with_checksum(session, upload.sha256)
+        # Storing it again under its old key also brings back a file that went missing.
+        stored = upload.store(filename, key=asset.object_key if asset else None)
+        if asset is None:
+            asset = repository.register_asset(
+                session,
+                stored.key,
+                original_filename=filename,
+                content_type=stored.content_type,
+                file_size_bytes=stored.size,
+                checksum=stored.sha256,
+                source_type=repository.UPLOAD_SOURCE_TYPE,
+            )
+        if asset.recipe_id is None:
+            repository.attach_asset(session, asset.id, recipe_id)
+        return asset
+
+    with _file_lock:
+        asset = _commit(session, change)
+    return UploadOut(
+        file=_file_out(session, asset),
+        attached=asset.recipe_id == recipe_id,
+        recipe=_detail(session, recipe_id),
+    )
+
+
+@api.post("/recipes/{recipe_id}/attachments", response_model=UploadOut, status_code=201)
+async def upload_attachment(
+    request: Request, session: SessionDep, recipe_id: uuid.UUID, filename: Annotated[str, Query(max_length=1000)]
+):
+    """Store the request body (the file itself) and attach it to the recipe."""
+
+    def check_recipe():
+        _recipe(session, recipe_id)
+        session.rollback()  # don't hold a connection while the file arrives
+
+    await run_in_threadpool(check_recipe)
+    upload = files.Upload()
+    try:
+        await _receive(request, upload.write, MAX_UPLOAD_BYTES, "The file is larger than 25 MB")
+        if upload.size == 0:
+            raise HTTPException(status_code=422, detail="The file is empty")
+        return await run_in_threadpool(_keep_upload, session, recipe_id, upload, _clean_filename(filename))
+    finally:
+        upload.discard()
+
+
+@api.put("/recipes/{recipe_id}/attachments/{asset_id}", response_model=RecipeDetail)
+def attach_file(session: SessionDep, recipe_id: uuid.UUID, asset_id: uuid.UUID):
+    """Attach a stored file that belongs to no recipe yet."""
+    _recipe(session, recipe_id)
+
+    def change():
+        asset = repository.get_asset(session, asset_id)
+        if asset.recipe_id not in (None, recipe_id):
+            raise ValueError("That file is attached to another recipe; it can still be this one's origin or display image")
+        repository.attach_asset(session, asset_id, recipe_id)
+
+    return _write(session, recipe_id, change)
+
+
+@api.delete("/recipes/{recipe_id}/attachments/{asset_id}", response_model=RecipeDetail)
+def remove_file(session: SessionDep, recipe_id: uuid.UUID, asset_id: uuid.UUID):
+    """Remove a file from the recipe in every role. The file stays stored."""
+    return _write(session, recipe_id, lambda: repository.detach_asset(session, recipe_id, asset_id))
+
+
+@api.put("/assets/{asset_id}/thumbnail", status_code=204)
+async def put_thumbnail(request: Request, session: SessionDep, asset_id: uuid.UUID) -> None:
+    """Keep the small WebP copy the browser made of a photo it uploaded. An
+    existing one stays: browsers have it cached under the photo's checksum."""
+    data = bytearray()
+    await _receive(request, data.extend, MAX_THUMBNAIL_BYTES, "The thumbnail is too large")
+
+    def save():
+        asset, _ = _asset_file(session, asset_id)
+        if asset.content_type not in files.DISPLAY_TYPES or not asset.checksum:
+            raise HTTPException(status_code=422, detail="Only pictures have thumbnails")
+        if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+            raise HTTPException(status_code=422, detail="The thumbnail must be a WebP image")
+        if files.thumbnail_path(asset.checksum) is None:
+            files.save_thumbnail(asset.checksum, bytes(data))
+
+    await run_in_threadpool(save)
+
+
+def _files_out(session: Session, assets) -> list[FileOut]:
+    references = repository.asset_references(session)
+    return [FileOut.of(a, references.get(a.id, [])) for a in assets]
+
+
+@api.get("/assets", response_model=list[FileOut])
+def find_files(
+    session: SessionDep,
+    q: str = "",
+    unattached: bool = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+):
+    """Stored files by name, newest first, to link to a recipe."""
+    return _files_out(session, repository.find_assets(session, q, unattached=unattached, limit=limit))
+
+
+@api.get("/manage/files", response_model=list[FileOut])
+def manage_files(session: SessionDep):
+    return _files_out(session, repository.find_assets(session))
+
+
+@api.post("/manage/files/delete", response_model=DeleteOut)
+def delete_files(session: SessionDep, body: DeleteIn):
+    """Delete files no recipe uses, from the database and from storage; all or nothing."""
+    with _file_lock:
+        removed = _commit(session, lambda: repository.delete_assets(session, body.ids))
+        for key, checksum in removed:
+            files.delete_object(key)
+            if checksum and repository.asset_with_checksum(session, checksum) is None:
+                files.delete_object(files.thumbnail_key(checksum))
+    return DeleteOut(deleted=len(removed), archived=0)
 
 
 @app.get("/api/health", include_in_schema=False)

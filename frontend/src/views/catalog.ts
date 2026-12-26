@@ -19,6 +19,10 @@
 // where they can be restored. Create New with an archived item's name brings
 // that item back rather than making a new one.
 //
+// The Files tab lists every stored file with the number of times recipes refer
+// to it. Files are added on a recipe's page, so nothing is created or edited here;
+// clicking a card opens the file, and its count lists the recipes.
+//
 // The whole list is loaded once and filtered and sorted here; `q` and `sort`
 // live in the URL so reloading or going back keeps them.
 
@@ -26,14 +30,16 @@ import { api } from "../api";
 import { $, debounce, esc } from "../dom";
 import { closeEditor, EditError, field, openEditor, text } from "../editing";
 import { setHeaderInfo } from "../header";
+import { awaitsExtraction, fileDetail, fileName } from "../files";
 import { icon, type IconName } from "../icons";
 import { invalidateIngredients, invalidateTags, invalidateUnits } from "../lookups";
 import { createPopover } from "../popover";
-import { type CatalogKind, listHash, replaceHash, searchHash } from "../router";
+import { type CatalogKind, listHash, recipeHash, replaceHash, searchHash } from "../router";
 import { clickWord, editHintLower, revealTop } from "../touch";
 import type {
-  DeleteResult, IngredientDetail, IngredientInput, Removal, RestoreResult, TagDetail, TagInput, UnitDetail, UnitInput,
+  DeleteResult, FileReference, IngredientDetail, IngredientInput, Removal, RestoreResult, StoredFile, TagDetail, TagInput, UnitDetail, UnitInput,
 } from "../types";
+import { canView, openViewer } from "../viewer";
 import { input, textarea } from "./recipe-edit";
 
 type Sort = "alpha" | "count";
@@ -41,6 +47,7 @@ type Sort = "alpha" | "count";
 interface Item {
   id: string;
   name: string;
+  /** Recipes using it; on the Files tab, references to it. */
   recipe_count: number;
   removal: Removal;
   /** Set on what create answers when it brought back an archived item. */
@@ -58,14 +65,21 @@ interface CatalogConfig<T extends Item, In> {
   /** Markup before the name: an icon, a badge, or nothing. */
   lead?(item: T): string;
   subtitle(item: T): string;
-  /** The recipe search filtered to this item. */
-  filter(item: T): URLSearchParams;
-  fields(item: T | null, all: T[]): string;
-  read(form: HTMLFormElement, all: T[], item: T | null): In;
-  /** Wire up the editor's fields; listeners should use `signal`. */
-  setup?(form: HTMLFormElement, signal: AbortSignal): void;
-  create(input: In): Promise<T>;
-  update(id: string, input: In): Promise<unknown>;
+  /** The recipe search filtered to this item; absent on Files, whose cards open the file. */
+  filter?(item: T): URLSearchParams;
+  /** Files: what a card opens, and the menu its count shows. */
+  open?: { url(item: T): string; show(item: T): boolean; uses(item: T): string };
+  /** Creating and editing; absent on Files. */
+  editor?: {
+    fields(item: T | null, all: T[]): string;
+    read(form: HTMLFormElement, all: T[], item: T | null): In;
+    /** Wire up the editor's fields; listeners should use `signal`. */
+    setup?(form: HTMLFormElement, signal: AbortSignal): void;
+    create(input: In): Promise<T>;
+    update(id: string, input: In): Promise<unknown>;
+  };
+  /** What to know before deleting these, instead of "This cannot be undone". */
+  deleteNote?(items: T[]): string;
   /** The Ingredients tab: select cards and merge them. */
   merge?(keepId: string, mergeIds: string[]): Promise<unknown>;
   /** Delete (or archive) the selected items; all or nothing. */
@@ -148,32 +162,34 @@ const ingredients: CatalogConfig<IngredientDetail, IngredientInput> = {
       .filter(Boolean)
       .join(" · "),
   filter: (i) => new URLSearchParams({ ing: i.id }),
-  fields: (i, all) => `
-    ${input("name", "Name", i?.name)}
-    <label class="field"><span class="field-label">Parent ingredient <span class="muted">(optional; searches for it include this one)</span></span>
-      <input class="text-input" name="parent" list="parent-options" value="${esc(i?.parent ?? "")}" autocomplete="off"></label>
-    <datalist id="parent-options">${all.filter((o) => o.id !== i?.id).map((o) => `<option value="${esc(o.name)}">`).join("")}</datalist>
-    ${aliasFields(i?.aliases ?? [])}
-    ${textarea("description", "Description", i?.description, 2)}`,
-  setup: setupAliases,
-  read(form, all, item) {
-    const parentName = text(form, "parent");
-    let parent_id: string | null = null;
-    if (parentName) {
-      const parent = all.find((o) => o.name.toLowerCase() === parentName.toLowerCase());
-      if (!parent) throw new EditError(`There is no ingredient named “${parentName}”`);
-      parent_id = parent.id;
-    }
-    const name = requiredName(form);
-    return {
-      name,
-      description: text(form, "description"),
-      parent_id,
-      aliases: readAliases(form, name, all, item),
-    };
+  editor: {
+    fields: (i, all) => `
+      ${input("name", "Name", i?.name)}
+      <label class="field"><span class="field-label">Parent ingredient <span class="muted">(optional; searches for it include this one)</span></span>
+        <input class="text-input" name="parent" list="parent-options" value="${esc(i?.parent ?? "")}" autocomplete="off"></label>
+      <datalist id="parent-options">${all.filter((o) => o.id !== i?.id).map((o) => `<option value="${esc(o.name)}">`).join("")}</datalist>
+      ${aliasFields(i?.aliases ?? [])}
+      ${textarea("description", "Description", i?.description, 2)}`,
+    setup: setupAliases,
+    read(form, all, item) {
+      const parentName = text(form, "parent");
+      let parent_id: string | null = null;
+      if (parentName) {
+        const parent = all.find((o) => o.name.toLowerCase() === parentName.toLowerCase());
+        if (!parent) throw new EditError(`There is no ingredient named “${parentName}”`);
+        parent_id = parent.id;
+      }
+      const name = requiredName(form);
+      return {
+        name,
+        description: text(form, "description"),
+        parent_id,
+        aliases: readAliases(form, name, all, item),
+      };
+    },
+    create: api.createIngredient,
+    update: api.updateIngredient,
   },
-  create: api.createIngredient,
-  update: api.updateIngredient,
   merge: api.mergeIngredients,
   remove: api.deleteIngredients,
   restore: api.restoreIngredients,
@@ -192,22 +208,24 @@ const units: CatalogConfig<UnitDetail, UnitInput> = {
   lead: (u) => `<span class="unit-badge">${esc(u.abbreviation)}</span>`,
   subtitle: (u) => capitalize(u.unit_type),
   filter: (u) => new URLSearchParams({ unit: u.id }),
-  fields: (u) => `
-    <div class="field-row">
-      ${input("name", "Name", u?.name)}
-      ${input("abbreviation", "Abbreviation", u?.abbreviation)}
-    </div>
-    <label class="field"><span class="field-label">Type</span>
-      <select class="text-input" name="unit_type">${UNIT_TYPES.map((t) =>
-        `<option value="${t}" ${t === (u?.unit_type ?? "count") ? "selected" : ""}>${capitalize(t)}</option>`).join("")}
-      </select></label>`,
-  read: (form) => ({
-    name: requiredName(form),
-    abbreviation: requiredName(form, "abbreviation", "Abbreviation"),
-    unit_type: field<HTMLSelectElement>(form, "unit_type").value,
-  }),
-  create: api.createUnit,
-  update: api.updateUnit,
+  editor: {
+    fields: (u) => `
+      <div class="field-row">
+        ${input("name", "Name", u?.name)}
+        ${input("abbreviation", "Abbreviation", u?.abbreviation)}
+      </div>
+      <label class="field"><span class="field-label">Type</span>
+        <select class="text-input" name="unit_type">${UNIT_TYPES.map((t) =>
+          `<option value="${t}" ${t === (u?.unit_type ?? "count") ? "selected" : ""}>${capitalize(t)}</option>`).join("")}
+        </select></label>`,
+    read: (form) => ({
+      name: requiredName(form),
+      abbreviation: requiredName(form, "abbreviation", "Abbreviation"),
+      unit_type: field<HTMLSelectElement>(form, "unit_type").value,
+    }),
+    create: api.createUnit,
+    update: api.updateUnit,
+  },
   remove: api.deleteUnits,
   invalidate: invalidateUnits,
 };
@@ -221,27 +239,69 @@ function tags(category: string, noun: [string, string], iconName: IconName): Cat
     lead: () => `<span class="entity-icon">${icon(iconName)}</span>`,
     subtitle: (t) => t.description ?? "",
     filter: (t) => new URLSearchParams({ tag: t.id }),
-    fields: (t, all) => `
-      ${input("name", "Name", t?.name)}
-      <label class="field"><span class="field-label">Belongs under <span class="muted">(optional; filtering by it includes this one)</span></span>
-        <select class="text-input" name="parent">
-          <option value="">—</option>
-          ${all.filter((o) => o.id !== t?.id).map((o) =>
-            `<option value="${esc(o.id)}" ${o.id === t?.parent_id ? "selected" : ""}>${esc(o.name)}</option>`).join("")}
-        </select></label>
-      ${textarea("description", "Description", t?.description, 2)}`,
-    read: (form) => ({
-      name: requiredName(form),
-      description: text(form, "description"),
-      parent_id: field<HTMLSelectElement>(form, "parent").value || null,
-    }),
-    create: (body) => api.createTag(category, body),
-    update: api.updateTag,
+    editor: {
+      fields: (t, all) => `
+        ${input("name", "Name", t?.name)}
+        <label class="field"><span class="field-label">Belongs under <span class="muted">(optional; filtering by it includes this one)</span></span>
+          <select class="text-input" name="parent">
+            <option value="">—</option>
+            ${all.filter((o) => o.id !== t?.id).map((o) =>
+              `<option value="${esc(o.id)}" ${o.id === t?.parent_id ? "selected" : ""}>${esc(o.name)}</option>`).join("")}
+          </select></label>
+        ${textarea("description", "Description", t?.description, 2)}`,
+      read: (form) => ({
+        name: requiredName(form),
+        description: text(form, "description"),
+        parent_id: field<HTMLSelectElement>(form, "parent").value || null,
+      }),
+      create: (body) => api.createTag(category, body),
+      update: api.updateTag,
+    },
     remove: api.deleteTags,
     restore: api.restoreTags,
     invalidate: invalidateTags,
   };
 }
+
+// --- Files --------------------------------------------------------------------------------
+
+type FileItem = StoredFile & Item;
+
+const ROLES: Record<FileReference["role"], string> = { attachment: "attachment", origin: "origin", image: "display image" };
+
+function usesMenu(f: FileItem): string {
+  const byRecipe = new Map<string, FileReference[]>();
+  for (const ref of f.references) byRecipe.set(ref.recipe_id, [...(byRecipe.get(ref.recipe_id) ?? []), ref]);
+  return `<div class="popover-title">Used by</div><div class="menu">${[...byRecipe.values()].map((refs) => `
+    <a class="menu-item" href="${esc(recipeHash(refs[0].recipe_id))}">${icon("menu_book")}<span>
+      <span class="menu-label">${esc(refs[0].recipe)}${refs[0].is_archived ? ` <span class="archived-pill">Archived</span>` : ""}</span>
+      <span class="menu-detail">${esc(capitalize(refs.map((ref) => ROLES[ref.role]).join(", ")))}</span></span></a>`).join("")}</div>`;
+}
+
+const files: CatalogConfig<FileItem, never> = {
+  noun: ["file", "files"],
+  load: async () => (await api.manageFiles()).map((f) => ({ ...f, name: fileName(f), recipe_count: f.references.length })),
+  searchText: (f) => f.description ?? "",
+  lead: (f) => `<span class="entity-icon file-icon">${f.thumbnail_url
+    ? `<img src="${esc(f.thumbnail_url)}" alt="" loading="lazy">` : icon("description")}</span>`,
+  subtitle: fileDetail,
+  open: {
+    url: (f) => f.url,
+    show(f) {
+      if (!canView(f)) return false; // the link downloads it
+      openViewer(f);
+      return true;
+    },
+    uses: usesMenu,
+  },
+  deleteNote: (chosen) => {
+    const waiting = chosen.filter(awaitsExtraction).length;
+    return `${waiting ? `${waiting === 1 ? "One of these is an original" : `${waiting} of these are originals`} nobody has made a recipe from yet. ` : ""}`
+      + "The files are erased from storage; only a backup that includes files can bring them back.";
+  },
+  remove: api.deleteFiles,
+  invalidate: () => {},
+};
 
 // --- The page -------------------------------------------------------------------------------
 
@@ -249,6 +309,7 @@ export function mountCatalog(root: HTMLElement, kind: CatalogKind, params: URLSe
   switch (kind) {
     case "ingredients": return mount(root, kind, params, ingredients);
     case "units": return mount(root, kind, params, units);
+    case "files": return mount(root, kind, params, files);
     case "seasons": return mount(root, kind, params, tags("Season", ["season", "seasons"], "calendar_month"));
     case "categories": return mount(root, kind, params, tags("Recipe category", ["category", "categories"], "restaurant"));
     case "equipment": return mount(root, kind, params, tags("Equipment", ["piece of equipment", "pieces of equipment"], "skillet"));
@@ -266,12 +327,14 @@ function mount<T extends Item, In>(
   let q = params.get("q") ?? "";
   let sort: Sort = params.get("sort") === "count" ? "count" : "alpha";
   let archived = Boolean(cfg.restore) && params.get("archived") === "1";
+  /** Files: show only those nothing uses. */
+  let unused = Boolean(cfg.open) && params.get("unused") === "1";
   let items: T[] = [];
   const selected = new Set<string>();
   const [one, many] = cfg.noun;
 
   root.innerHTML = `
-    <div class="search-page catalog-page selectable">
+    <div class="search-page catalog-page selectable${cfg.editor ? "" : " no-create"}">
       <aside class="sidebar" aria-label="${esc(capitalize(many))} search and sort">
         <div class="sidebar-filters">
           <div class="search-row">
@@ -287,6 +350,8 @@ function mount<T extends Item, In>(
           <div class="catalog-options">
             ${cfg.restore ? `<label class="check archived-toggle"><input type="checkbox" ${archived ? "checked" : ""}>
               <span>Show archived</span></label>` : ""}
+            ${cfg.open ? `<label class="check unused-toggle"><input type="checkbox" ${unused ? "checked" : ""}>
+              <span>Unreferenced only</span></label>` : ""}
             <button type="button" class="button small select-toggle" aria-pressed="false">${icon("check")}<span>Select</span></button>
           </div>
           <p class="hint catalog-note" role="status" hidden></p>
@@ -321,18 +386,25 @@ function mount<T extends Item, In>(
 
   function visible(): T[] {
     const key = q.trim().toLowerCase();
-    const shown = key
-      ? items.filter((i) => `${i.name} ${cfg.searchText?.(i) ?? ""}`.toLowerCase().includes(key))
-      : [...items];
+    const shown = items.filter((i) => !(unused && i.recipe_count > 0)
+      && (!key || `${i.name} ${cfg.searchText?.(i) ?? ""}`.toLowerCase().includes(key)));
     const byName = (a: T, b: T) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
     return shown.sort(sort === "count" ? (a, b) => b.recipe_count - a.recipe_count || byName(a, b) : byName);
   }
 
   /** The recipe search for an item: in the archived view, its archived recipes. */
-  function recipesOf(item: T): URLSearchParams {
-    const p = cfg.filter(item);
+  function recipesOf(item: T): string {
+    const p = cfg.filter?.(item) ?? new URLSearchParams();
     if (archived) p.set("archived", "1");
-    return p;
+    return searchHash(p);
+  }
+
+  function count(item: T): string {
+    const text = (noun: [string, string]) => esc(plural(item.recipe_count, noun));
+    if (!cfg.open) return `<span class="count-badge">${text(archived ? ["archived recipe", "archived recipes"] : ["recipe", "recipes"])}</span>`;
+    return item.recipe_count
+      ? `<button type="button" class="count-badge uses-button" aria-haspopup="true" title="Show the recipes">${text(["reference", "references"])}</button>`
+      : `<span class="count-badge unused">Unreferenced</span>`;
   }
 
   function card(item: T): string {
@@ -340,15 +412,16 @@ function mount<T extends Item, In>(
     return `<li class="entity" data-id="${esc(item.id)}">
       <label class="entity-select" title="Select">
         <input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? "checked" : ""} aria-label="Select ${esc(item.name)}"></label>
-      <a class="result entity-card" href="${esc(searchHash(recipesOf(item)))}">
+      <a class="result entity-card" href="${esc(cfg.open?.url(item) ?? recipesOf(item))}">
         ${cfg.lead?.(item) ?? ""}
         <span class="entity-text">
           <span class="result-name">${esc(item.name)}</span>
           ${sub ? `<span class="entity-sub">${esc(sub)}</span>` : ""}
         </span>
         ${archived ? `<span class="archived-pill">Archived</span>` : ""}
-        <span class="count-badge">${esc(plural(item.recipe_count, archived ? ["archived recipe", "archived recipes"] : ["recipe", "recipes"]))}</span>
+        ${cfg.open ? "" : count(item)}
       </a>
+      ${cfg.open ? count(item) : ""}
     </li>`;
   }
 
@@ -358,7 +431,8 @@ function mount<T extends Item, In>(
     list.innerHTML = shown.map(card).join("");
     status.textContent = items.length === 0
       ? (archived ? `No archived ${many}.` : `No ${many} yet.`)
-      : shown.length === 0 ? `No ${archived ? "archived " : ""}${many} match “${q.trim()}”.` : "";
+      : shown.length > 0 ? ""
+      : `No ${archived ? "archived " : unused ? "unreferenced " : ""}${many}${q.trim() ? ` match “${q.trim()}”` : ""}.`;
     setHeaderInfo({ text: archived ? `${shown.length} archived ${shown.length === 1 ? one : many}` : plural(shown.length, cfg.noun) });
     renderMode();
     renderSelection();
@@ -367,9 +441,9 @@ function mount<T extends Item, In>(
   /** What differs between the active and the archived view. */
   function renderMode() {
     page.classList.toggle("archived-view", archived);
-    createButton.hidden = archived;
+    createButton.hidden = archived || !cfg.editor;
     const ticks = archived ? "tick to restore or delete" : cfg.merge ? "tick to merge or delete" : "tick to delete";
-    $(".catalog-hint", root).textContent = `${clickWord()} to see its ${archived ? "archived " : ""}recipes · ${editHintLower()} · ${ticks}`;
+    $(".catalog-hint", root).textContent = cfg.open ? `${clickWord()} to open · its count lists the recipes · ${ticks}` : `${clickWord()} to see its ${archived ? "archived " : ""}recipes · ${editHintLower()} · ${ticks}`;
   }
 
   function renderSelection() {
@@ -422,6 +496,7 @@ function mount<T extends Item, In>(
     if (q) p.set("q", q);
     if (sort !== "alpha") p.set("sort", sort);
     if (archived) p.set("archived", "1");
+    if (unused) p.set("unused", "1");
     replaceHash(listHash(kind, p));
   }
 
@@ -482,6 +557,8 @@ function mount<T extends Item, In>(
   }
 
   async function edit(item: T | null, host: HTMLElement) {
+    const editor = cfg.editor;
+    if (!editor) return;
     // In the archived view, parents and names may also be active items.
     let all = items;
     if (archived) {
@@ -496,13 +573,13 @@ function mount<T extends Item, In>(
       host,
       created: item === null,
       title: item ? `Edit ${item.name}` : `New ${one}`,
-      fields: cfg.fields(item, all),
-      setup: cfg.setup,
+      fields: editor.fields(item, all),
+      setup: editor.setup,
       async save(form) {
-        const body = cfg.read(form, all, item);
-        if (item) await cfg.update(item.id, body);
+        const body = editor.read(form, all, item);
+        if (item) await editor.update(item.id, body);
         else {
-          const made = await cfg.create(body);
+          const made = await editor.create(body);
           if (made.revived) showNote(`Restored the archived “${made.name}”.`);
         }
         cfg.invalidate();
@@ -511,7 +588,25 @@ function mount<T extends Item, In>(
     });
   }
 
+  if (cfg.open) {
+    const open = cfg.open;
+    on(list, "click", (e) => {
+      const target = e.target as HTMLElement;
+      const item = items.find((i) => i.id === target.closest<HTMLElement>("li.entity")?.dataset.id);
+      if (!item) return;
+      const uses = target.closest<HTMLElement>(".uses-button");
+      if (uses) pop.toggle(uses, open.uses(item));
+      else if (target.closest(".entity-card") && !(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) && open.show(item)) e.preventDefault();
+    });
+    on($(".unused-toggle input", root), "change", (e) => {
+      unused = (e.target as HTMLInputElement).checked;
+      saveUrl();
+      render();
+    });
+  }
+
   on(list, "contextmenu", (e) => {
+    if (!cfg.editor) return;
     const target = e.target as HTMLElement;
     if (e.shiftKey || target.closest(".editor")) return;
     const li = target.closest<HTMLElement>("li.entity");
@@ -589,7 +684,7 @@ function mount<T extends Item, In>(
           ? ` <span class="muted">· archived instead</span>` : ""}</li>`).join("")}</ul>
         ${toArchive.length ? `<p class="field-help muted">Only archived recipes use the ones marked “archived instead”: they leave
           this list, and those recipes keep them.</p>` : ""}
-        <p class="field-help muted">This cannot be undone.</p>`,
+        <p class="field-help muted">${esc(cfg.deleteNote?.(chosen) ?? "This cannot be undone.")}</p>`,
       submit: { label: "Delete", icon: "delete", danger: true },
       async save() {
         await cfg.remove(chosen.map((i) => i.id));

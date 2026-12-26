@@ -91,7 +91,7 @@ While working on the interface, run `npm run watch` instead: it rebuilds on ever
 uv run recipes-server
 ```
 
-Open http://localhost:8000 and log in with the password from step 2. Using the interface: [Web interface](guides/web-interface.md).
+Open http://localhost:8000 and log in with the password from step 2. Using the interface: [Web interface](interface.md).
 
 To reach the server from other devices on your network, set `server.host = "0.0.0.0"`. Over anything but localhost, put it behind HTTPS and keep `auth.cookie_secure = true`. While working on the Python code, `uv run uvicorn recipes.api.app:app --reload` restarts on every change (it doesn't run migrations).
 

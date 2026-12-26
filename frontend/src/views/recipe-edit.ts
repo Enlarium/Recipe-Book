@@ -2,9 +2,11 @@
 // into an API request. views/recipe.ts decides where an editor opens and what
 // happens after a save.
 
+import { api } from "../api";
 import { autocomplete, ingredientAutocomplete } from "../autocomplete";
-import { esc, quantity } from "../dom";
+import { debounce, esc, quantity } from "../dom";
 import { EditError, field, markChanged, parseMinutes, parseQuantity, text } from "../editing";
+import { fileDetail, fileName, isDisplayImage } from "../files";
 import { icon } from "../icons";
 import { editHintLower } from "../touch";
 import type {
@@ -16,6 +18,7 @@ import type {
   OptionInput,
   RecipeDetail,
   RecipePatch,
+  StoredFile,
   Tag,
   TagCategory,
   Unit,
@@ -415,4 +418,88 @@ export function readNewConfig(form: HTMLFormElement, current: Configuration | un
   const base = readConfig(form);
   const copy = form.querySelector<HTMLInputElement>('[name="copy"]')?.checked ?? false;
   return { ...base, make_default: field(form, "default").checked, copy_from: copy && current ? current.id : null };
+}
+
+// --- Linking a stored file ------------------------------------------------------------------
+
+type LinkRole = "attachment" | "origin" | "image";
+
+/** The files each open link form has found, and the chosen one. */
+const linkForms = new WeakMap<HTMLFormElement, { files: StoredFile[]; chosen: StoredFile | null }>();
+
+export function linkFields(): string {
+  return `
+    ${input("file-search", "Find a file by name", "", 'type="search"')}
+    <div class="file-choices" role="radiogroup" aria-label="Stored files"><p class="muted">Loading…</p></div>
+    <label class="field"><span class="field-label">Link it as</span>
+      <select class="text-input" name="role">
+        <option value="attachment">An attachment</option>
+        <option value="origin">The origin (the document this recipe came from)</option>
+        <option value="image">The display image</option>
+      </select></label>
+    <p class="field-help muted" data-link-note hidden></p>`;
+}
+
+/** Search as you type; `linked` are the files the recipe already has. */
+export function setupLink(form: HTMLFormElement, linked: Set<string>, signal: AbortSignal): void {
+  const state: { files: StoredFile[]; chosen: StoredFile | null } = { files: [], chosen: null };
+  linkForms.set(form, state);
+  const list = form.querySelector<HTMLElement>(".file-choices")!;
+  const search = field(form, "file-search");
+  const role = field<HTMLSelectElement>(form, "role");
+  const note = form.querySelector<HTMLElement>("[data-link-note]")!;
+  let request: AbortController | null = null;
+
+  const showRoles = () => {
+    const f = state.chosen;
+    const owner = f?.references.find((ref) => ref.role === "attachment")?.recipe;
+    const [attachment, , image] = role.options;
+    attachment.disabled = Boolean(owner);
+    image.disabled = Boolean(f && !isDisplayImage(f));
+    if (role.selectedOptions[0]?.disabled) role.value = owner ? "origin" : "attachment";
+    note.hidden = !owner;
+    note.textContent = owner ? `It is attached to “${owner}”, so here it can only be the origin${image.disabled ? "" : " or the display image"}.` : "";
+  };
+
+  const draw = () => {
+    list.innerHTML = state.files.map((f) => {
+      const recipes = [...new Set(f.references.map((ref) => ref.recipe))];
+      return `<button type="button" class="menu-item" role="radio" aria-checked="${f === state.chosen}" data-choice="${esc(f.id)}">
+        ${icon(isDisplayImage(f) ? "image" : "description")}<span><span class="menu-label">${esc(fileName(f))}</span>
+        <span class="menu-detail">${esc([fileDetail(f), recipes.length ? `used by ${recipes.join(", ")}` : "not used"].filter(Boolean).join(" · "))}</span></span>
+      </button>`;
+    }).join("") || `<p class="muted">${search.value.trim() ? "No other files match." : "There are no other files."}</p>`;
+  };
+
+  const load = async () => {
+    request?.abort();
+    const mine = (request = new AbortController());
+    try {
+      const found = await api.findFiles(search.value.trim(), mine.signal);
+      if (mine.signal.aborted || signal.aborted) return;
+      state.files = found.filter((f) => !linked.has(f.id));
+      state.chosen = state.files.find((f) => f.id === state.chosen?.id) ?? null;
+      draw();
+      showRoles();
+    } catch (err) {
+      if (!mine.signal.aborted && !signal.aborted) list.innerHTML = `<p class="error">Could not load the files: ${esc((err as Error).message)}</p>`;
+    }
+  };
+
+  search.addEventListener("input", debounce(() => void load(), 200), { signal });
+  list.addEventListener("click", (e) => {
+    const id = (e.target as HTMLElement).closest<HTMLElement>("[data-choice]")?.dataset.choice;
+    if (!id) return;
+    state.chosen = state.files.find((f) => f.id === id) ?? null;
+    list.querySelectorAll("[data-choice]").forEach((b) => b.setAttribute("aria-checked", String((b as HTMLElement).dataset.choice === id)));
+    showRoles();
+  }, { signal });
+  signal.addEventListener("abort", () => request?.abort());
+  void load();
+}
+
+export function readLink(form: HTMLFormElement): { file: StoredFile; role: LinkRole } {
+  const file = linkForms.get(form)?.chosen;
+  if (!file) throw new EditError("Choose a file from the list");
+  return { file, role: field<HTMLSelectElement>(form, "role").value as LinkRole };
 }

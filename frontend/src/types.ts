@@ -57,7 +57,8 @@ export interface Configuration {
   ingredients: IngredientLine[];
 }
 
-export interface Source {
+/** What the file viewer needs to know about a stored file. */
+export interface ViewableFile {
   id: string;
   filename: string | null;
   content_type: string | null;
@@ -66,11 +67,23 @@ export interface Source {
   url: string;
 }
 
+/** A file linked to a recipe. */
+export interface Source extends ViewableFile {
+  /** The document the recipe came from. */
+  is_origin: boolean;
+  /** The display image, chosen or automatic. */
+  is_image: boolean;
+}
+
 export interface RecipeDetail extends RecipeSummary {
   notes: string | null;
   configurations: Configuration[];
   instructions: string[];
   sources: Source[];
+  /** The chosen display image; null when it is automatic or there is none. */
+  image_id: string | null;
+  /** The display image in full size; image_url is its thumbnail. */
+  full_image_url: string | null;
 }
 
 export interface Ingredient {
@@ -99,6 +112,10 @@ export interface RecipePatch {
   cooking_time_seconds?: number | null;
   resting_time_seconds?: number | null;
   default_configuration_id?: string;
+  /** The origin; null clears it. */
+  source_id?: string | null;
+  /** The display image; null goes back to the automatic choice. */
+  image_id?: string | null;
   tag_ids?: string[];
   /** Tags to add by name: an existing one is used, an archived one revived, else created. */
   new_tags?: { category: string; name: string }[];
@@ -194,6 +211,32 @@ export interface TagInput {
   name: string;
   description: string | null;
   parent_id: string | null;
+}
+
+// --- Files -----------------------------------------------------------------------
+
+export interface FileReference {
+  recipe_id: string;
+  recipe: string;
+  is_archived: boolean;
+  role: "attachment" | "origin" | "image";
+}
+
+/** A stored file and every use recipes make of it. */
+export interface StoredFile extends ViewableFile {
+  size: number | null;
+  created_at: string;
+  /** Only images a browser can show have one. */
+  thumbnail_url: string | null;
+  references: FileReference[];
+  removal: Removal;
+}
+
+export interface UploadResult {
+  file: StoredFile;
+  /** False when an identical file already belongs to another recipe. */
+  attached: boolean;
+  recipe: RecipeDetail;
 }
 
 // --- Source file previews (made in the browser by ./preview) -----------------------------------

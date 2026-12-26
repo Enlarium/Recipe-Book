@@ -34,7 +34,7 @@ def _populate(eng, assets, tmp_path):
         source = repo.register_asset(s, obj.key, original_filename="Chili.xlsx", checksum=obj.sha256,
                                      file_size_bytes=obj.size, source_type="original")
         spare = _store(tmp_path, "page.jpg", b"photo bytes")
-        repo.register_asset(s, spare.key, original_filename="page.jpg")  # unattached
+        page = repo.register_asset(s, spare.key, original_filename="page.jpg")  # only the display image
         recipe = repo.create_recipe(s, RecipeSpec(
             name="Chili", rating=4, source_id=source.id, cooking_time_seconds=3600,
             configurations=[
@@ -48,6 +48,7 @@ def _populate(eng, assets, tmp_path):
             instructions=["Brown the beef.", "Simmer."],
             tag_ids=[thanksgiving.id],
         ))
+        repo.update_recipe(s, recipe.id, image_id=page.id)
         s.commit()
         # A distinctive timestamp shows the restore keeps updated_at as it was.
         s.execute(text("ALTER TABLE recipe DISABLE TRIGGER recipe_set_updated_at"))
@@ -82,7 +83,7 @@ def test_round_trip(make_db, assets, tmp_path):
     archive = tmp_path / "backup.zip"
 
     manifest = backup.create_backup(src, archive)
-    assert manifest["schema_revision"] == "0005"
+    assert manifest["schema_revision"] == "0006"
     assert manifest["tables"]["recipe"]["rows"] == 1
     assert len(manifest["files"]) == 2
     assert backup.verify_backup(archive) == manifest
@@ -90,7 +91,7 @@ def test_round_trip(make_db, assets, tmp_path):
     restored_assets = tmp_path / "restored-assets"
     dst = make_db("backup_dst")  # no schema at all
     result = backup.restore_backup(dst, archive, asset_root=restored_assets)
-    assert result["upgraded_to"] == "0005"
+    assert result["upgraded_to"] == "0006"
     assert result["files_written"] == 2
 
     assert _dump(dst) == _dump(src)
@@ -100,6 +101,7 @@ def test_round_trip(make_db, assets, tmp_path):
         recipe = repo.get_recipe(s, recipe_id)
         assert recipe.default_configuration.name == "Double"
         assert recipe.source.original_filename == "Chili.xlsx"
+        assert recipe.image.original_filename == "page.jpg"
         assert recipe.updated_at == datetime(2020, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
         assert [t.name for t in recipe.tags] == ["Thanksgiving"]
 
@@ -126,18 +128,35 @@ def test_restore_needs_replace_for_an_existing_database(make_db, assets, tmp_pat
 
 def test_restore_upgrades_an_older_backup(make_db, assets, tmp_path):
     src = make_db("backup_src", "0002")
-    with Session(src) as s:
-        repo.create_recipe(s, RecipeSpec(name="Toast", instructions=["Toast the bread."]))
-        s.commit()
+    with src.begin() as conn:  # plain SQL: the models describe the newest schema
+        conn.execute(text("INSERT INTO recipe (name) VALUES ('Toast')"))
     archive = tmp_path / "backup.zip"
     assert backup.create_backup(src, archive)["schema_revision"] == "0002"
 
     dst = make_db("backup_dst", "head")
     result = backup.restore_backup(dst, archive, replace=True)
-    assert (result["schema_revision"], result["upgraded_to"]) == ("0002", "0005")
+    assert (result["schema_revision"], result["upgraded_to"]) == ("0002", "0006")
     with dst.connect() as conn:
         assert conn.scalar(text("SELECT name FROM recipe")) == "Toast"
         assert conn.scalar(text("SELECT count(*) FROM unit WHERE name = 'jar'")) == 1  # added by 0003
+
+
+def test_restore_a_full_backup_from_before_display_images(make_db, assets, tmp_path):
+    from recipes.storage.migrate import alembic_config
+
+    src = make_db("backup_src", "head")
+    recipe_id = _populate(src, assets, tmp_path)
+    with src.begin() as conn:
+        command.downgrade(alembic_config(conn), "0005")
+    archive = tmp_path / "backup.zip"
+    backup.create_backup(src, archive)
+    dst = make_db("backup_dst")
+    result = backup.restore_backup(dst, archive)
+    assert (result["schema_revision"], result["upgraded_to"]) == ("0005", "0006")
+    with Session(dst) as s:
+        recipe = repo.get_recipe(s, recipe_id)
+        assert (recipe.source.original_filename, recipe.image_id) == ("Chili.xlsx", None)
+        assert recipe.default_configuration.name == "Double"
 
 
 def test_a_failed_restore_changes_nothing(make_db, assets, tmp_path):

@@ -12,12 +12,14 @@ import type {
   RecipeDetail,
   RecipePatch,
   SearchResults,
+  StoredFile,
   TagCategory,
   TagDetail,
   TagInput,
   Unit,
   UnitDetail,
   UnitInput,
+  UploadResult,
 } from "./types";
 
 export class HttpError extends Error {
@@ -112,6 +114,29 @@ export const api = {
 
   deleteConfiguration: (id: string, configId: string) =>
     sendJSON<RecipeDetail>("DELETE", `${recipePath(id)}/configurations/${encodeURIComponent(configId)}`),
+
+  // --- Files ---
+
+  /** Store a file and attach it to the recipe. The body is the file itself. */
+  uploadFile: async (id: string, file: File): Promise<UploadResult> => {
+    const res = await request(`${recipePath(id)}/attachments?${new URLSearchParams({ filename: file.name })}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    return res.json() as Promise<UploadResult>;
+  },
+  putThumbnail: (assetId: string, webp: Blob) =>
+    request(`/api/assets/${encodeURIComponent(assetId)}/thumbnail`, { method: "PUT", body: webp }),
+  attachFile: (id: string, assetId: string) =>
+    sendJSON<RecipeDetail>("PUT", `${recipePath(id)}/attachments/${encodeURIComponent(assetId)}`),
+  /** Unlink a file from the recipe in every role; the file stays stored. */
+  removeFile: (id: string, assetId: string) =>
+    sendJSON<RecipeDetail>("DELETE", `${recipePath(id)}/attachments/${encodeURIComponent(assetId)}`),
+  findFiles: (q: string, signal?: AbortSignal) =>
+    getJSON<StoredFile[]>("/api/assets", new URLSearchParams({ q }), signal),
+  manageFiles: () => getJSON<StoredFile[]>("/api/manage/files"),
+  deleteFiles: (ids: string[]) => sendJSON<DeleteResult>("POST", "/api/manage/files/delete", { ids }),
 
   findIngredients: (q: string, signal?: AbortSignal) =>
     getJSON<Ingredient[]>("/api/ingredients", new URLSearchParams({ q, limit: "12" }), signal),
