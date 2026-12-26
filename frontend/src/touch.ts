@@ -9,6 +9,8 @@
 // touch held still for LONG_PRESS_MS becomes a `contextmenu` on the element
 // under the finger, and the tap that would follow is dropped.
 
+import { canEdit, LOCKED_HINT } from "./access";
+
 const narrow = window.matchMedia("(max-width: 1023px)");
 const touchOnly = window.matchMedia("(hover: none) and (pointer: coarse)");
 
@@ -21,13 +23,15 @@ export function onLayoutChange(fn: () => void, signal: AbortSignal): void {
   narrow.addEventListener("change", fn, { signal });
 }
 
-/** How to open an editor on this device, for hints and tooltips. */
+/** How to open an editor on this device (or that it takes a login), for hints and tooltips. */
 export function editHint(): string {
+  if (!canEdit()) return LOCKED_HINT;
   return touchOnly.matches ? "Press and hold to edit" : "Right-click to edit";
 }
 
 /** The same, mid-sentence. */
 export function editHintLower(): string {
+  if (!canEdit()) return "log in to edit";
   return touchOnly.matches ? "press and hold to edit" : "right-click to edit";
 }
 
@@ -62,7 +66,7 @@ export function initLongPress(): void {
     cancel();
     fired = false;
     nativeMenu = false;
-    if (e.touches.length !== 1) return;
+    if (!canEdit() || e.touches.length !== 1) return;
     const t = e.touches[0];
     const target = e.target instanceof Element ? e.target : null;
     // Typing in a field keeps the system's own press-and-hold (text selection).

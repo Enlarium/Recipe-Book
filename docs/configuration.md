@@ -65,6 +65,7 @@ Every key is optional except `database.url`. The API also refuses to serve (503)
 | `password_hash` | empty | The shared login password, hashed by `recipes auth hash-password`. Write it as a single-quoted literal string: it contains `$` |
 | `session_secret` | empty | Signs session cookies; at least 32 characters (`recipes auth new-secret`). Changing it logs out every device |
 | `cookie_secure` | `true` | `true`: the cookie only travels over HTTPS. `false` for plain `http://localhost` |
+| `public_view` | `false` | `true`: anyone who can reach the site can view everything on it, archived recipes and stored files included, without the password. Changing anything still needs it ([Web interface](interface.md#looking-without-the-password)) |
 
 To change the password, put a new hash in place and restart the server.
 

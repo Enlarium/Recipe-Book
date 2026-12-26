@@ -44,6 +44,9 @@ password_hash = ''
 session_secret = ''
 # true: the cookie only travels over HTTPS. Set false for plain http://localhost.
 cookie_secure = true
+# true: anyone who can reach the site can view everything on it, stored files and
+# archived recipes included, without the password. Changing anything still needs it.
+public_view = false
 
 [importer]
 # Importer state: manifest, unpacked archives, extractions, drafts, Claude cache.

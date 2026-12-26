@@ -12,6 +12,7 @@
 // Files are handled in the Source List menu; those changes redraw only the photo
 // and the button, so an upload that finishes late can't disturb an open editor.
 
+import { canEdit, editAttrs, LOCKED_HINT } from "../access";
 import { api, HttpError } from "../api";
 import { $, esc, minutes, quantity, stars, tagChips, totalSeconds } from "../dom";
 import { claimEditor, closeEditor, EditError, errorMessage, openEditor, type EditorOptions } from "../editing";
@@ -53,7 +54,7 @@ function sourceRow(s: Source, chosenImage: string | null): string {
   const label = fileName(s);
   const detail = [s.source_type, s.filename ? s.description : null].filter(Boolean).join(": ");
   const action = (name: string, iconName: IconName, text: string, title = "") =>
-    `<button type="button" class="link-button" data-file-action="${name}"${title ? ` title="${esc(title)}"` : ""}>${icon(iconName)}<span>${text}</span></button>`;
+    `<button type="button" class="link-button" data-file-action="${name}" ${editAttrs(title)}>${icon(iconName)}<span>${text}</span></button>`;
   return `<div class="source-row" data-file="${esc(s.id)}"><a class="menu-item" href="${esc(s.url)}" target="_blank" rel="noopener" data-source="${esc(s.id)}">
     ${icon(isDisplayImage(s) ? "image" : "description")}<span><span class="menu-label">${esc(label)}${
       s.is_origin ? ` <span class="role-badge">Origin</span>` : ""}${
@@ -75,14 +76,16 @@ function pickConfiguration(r: RecipeDetail, wanted: string | null | undefined): 
   );
 }
 
-function listAdd(text: string): string {
-  return `<li class="list-add">${icon("add")}<span>${esc(text)}</span></li>`;
+/** The row that adds an entry. An empty list gives `empty` too: why there is nothing above it. */
+function listAdd(text: string, empty = ""): string {
+  const label = !empty ? text : canEdit() ? `${empty} ${clickWord()} to ${text.charAt(0).toLowerCase()}${text.slice(1)}.` : empty;
+  return `<li class="list-add"${canEdit() ? "" : ` aria-disabled="true" title="${LOCKED_HINT}"`}>${icon("add")}<span>${esc(label)}</span></li>`;
 }
 
 function instructionList(steps: string[]): string {
   return `<ol class="instructions" data-list="steps">${steps
     .map((s, i) => `<li class="editable" data-edit="step" data-index="${i}"><h3 class="step-number">Step ${i + 1}</h3><p>${esc(s)}</p></li>`)
-    .join("")}${listAdd(steps.length ? "Add a step" : "No instructions recorded. Click to add a step.")}</ol>`;
+    .join("")}${listAdd("Add a step", steps.length ? "" : "No instructions recorded.")}</ol>`;
 }
 
 export function mountRecipe(root: HTMLElement, id: string, params: URLSearchParams): () => void {
@@ -149,8 +152,9 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
     const list = $(".ingredient-list", root);
     const done = config ? checked.get(config.id) : undefined;
     list.innerHTML = (config?.ingredients ?? []).map((line, i) => ingredientRow(line, i, done?.has(i) ?? false)).join("")
-      + listAdd(!config ? "No configuration yet. Click to add one."
-        : config.ingredients.length ? "Add an ingredient" : "No ingredients recorded. Click to add one.");
+      + (config
+        ? listAdd("Add an ingredient", config.ingredients.length ? "" : "No ingredients recorded.")
+        : listAdd("Add a configuration", "No configuration yet."));
     const desc = $(".config-desc", root);
     desc.textContent = config?.description ?? "";
     desc.hidden = !config?.description;
@@ -204,7 +208,7 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
               ${icon("print")}<span class="print-label">Print</span>
             </button>
             <button type="button" class="button archive-button" aria-label="${r.is_archived ? "Restore" : "Archive"}"
-                    title="${r.is_archived ? "Bring it back into search" : "Hide it from search; Show archived still finds it"}">
+                    ${editAttrs(r.is_archived ? "Bring it back into search" : "Hide it from search; Show archived still finds it")}>
               ${icon(r.is_archived ? "unarchive" : "archive")}<span class="archive-label">${r.is_archived ? "Restore" : "Archive"}</span>
             </button>
           </footer>
@@ -467,7 +471,7 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
           <span><span class="menu-label">${esc(configLabel(c))}${c.is_default ? ` <span class="muted">(default)</span>` : ""}</span>${
             c.description ? `<span class="menu-detail">${esc(c.description)}</span>` : ""}</span>
         </label>`).join("")}
-        <div class="menu-item list-add">${icon("add")}<span>New configuration…</span></div>
+        <div class="menu-item list-add"${canEdit() ? "" : ` aria-disabled="true" title="${LOCKED_HINT}"`}>${icon("add")}<span>New configuration…</span></div>
       </div>`, "above");
   }
 
@@ -478,8 +482,8 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
       <div class="popover-title">Source files</div>
       ${r.sources.length ? r.sources.map((s) => sourceRow(s, r.image_id)).join("") : `<p class="muted">No files yet.</p>`}
       <div class="menu source-add">
-        <button type="button" class="menu-item" data-file-action="upload">${icon("upload")}<span>Upload files…</span></button>
-        <button type="button" class="menu-item" data-file-action="link">${icon("link")}<span>Link a stored file…</span></button>
+        <button type="button" class="menu-item" data-file-action="upload" ${editAttrs()}>${icon("upload")}<span>Upload files…</span></button>
+        <button type="button" class="menu-item" data-file-action="link" ${editAttrs()}>${icon("link")}<span>Link a stored file…</span></button>
       </div>`, "above");
   }
 
@@ -603,7 +607,7 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
 
     root.addEventListener("contextmenu", (e) => {
       const target = e.target as HTMLElement;
-      if (e.shiftKey || target.closest(".editor")) return;
+      if (!canEdit() || e.shiftKey || target.closest(".editor")) return;
       const el = target.closest<HTMLElement>("[data-edit]");
       if (!el) return;
       e.preventDefault();
@@ -619,7 +623,7 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
     }, opts);
 
     pill.addEventListener("contextmenu", (e) => {
-      if (e.shiftKey) return;
+      if (!canEdit() || e.shiftKey) return;
       e.preventDefault();
       editMeta();
     }, opts);
@@ -629,7 +633,7 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
       if (target.closest(".editor")) return;
       const list = target.closest(".list-add")?.closest<HTMLElement>("[data-list]")
         ?? (target.matches("[data-list]") ? target : null);
-      if (list) {
+      if (list && canEdit()) {
         e.preventDefault();
         if (list.dataset.list === "steps") return addStep();
         if (list.dataset.list === "lines") return addLine();

@@ -34,7 +34,7 @@ Where each part runs is described in [Platform](../platform.md).
 
 ## Authentication
 
-The household shares one password. A successful login sets a signed, HttpOnly session cookie, and every data route requires it. There are no per-user accounts. Details: [HTTP API](../api.md#authentication).
+The household shares one password. A successful login sets a signed, HttpOnly session cookie, and every data route requires it. With `auth.public_view`, reading is open to everyone and only changes require it. There are no per-user accounts. Details: [HTTP API](../api.md#authentication).
 
 ## Configuration
 

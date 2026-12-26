@@ -1,3 +1,4 @@
+import re
 import time
 
 import pytest
@@ -64,7 +65,8 @@ def test_login_sets_cookie(client):
     for attr in ["HttpOnly", "SameSite=strict", "Path=/", "Max-Age=7776000"]:
         assert attr.lower() in cookie.lower()
     assert "secure" not in cookie.lower()  # auth.cookie_secure = false in tests
-    assert client.get("/api/session").status_code == 204
+    session = client.get("/api/session")
+    assert (session.status_code, session.json()) == (200, {"can_edit": True, "public_view": False})
     assert client.get("/api/tags").status_code == 200
 
 
@@ -128,3 +130,59 @@ def test_unconfigured_auth_fails_closed(client, set_config, missing):
 def test_short_secret_counts_as_unconfigured(client, set_config):
     set_config(auth={"session_secret": "short"})
     assert client.get("/api/tags").status_code == 503
+
+
+# --- auth.public_view: reading without the password ----------------------------
+
+
+@pytest.fixture
+def public(client, set_config):
+    set_config(auth={"public_view": True})
+    return client
+
+
+def _data_routes():
+    """(method, path) of every route behind the login, with ids filled in."""
+    # Read from the OpenAPI description, so a route added later is covered too.
+    for path, operations in app.openapi()["paths"].items():
+        if path in ("/api/login", "/api/logout", "/api/session"):
+            continue
+        for method in operations:
+            yield method.upper(), re.sub(r"\{[^}]*\}", "00000000-0000-0000-0000-000000000000", path)
+
+
+def test_public_view_reads_without_login(public):
+    for path in ["/api/recipes", "/api/tags", "/api/ingredients?q=a", "/api/units", "/api/assets", "/api/manage/files"]:
+        assert public.get(path).status_code == 200, path
+    assert public.get("/api/session").json() == {"can_edit": False, "public_view": True}
+    reads = [path for method, path in _data_routes() if method == "GET"]
+    assert reads
+    for path in reads:
+        assert public.get(path).status_code != 401, path
+
+
+def test_public_view_refuses_every_change(public):
+    writes = [(method, path) for method, path in _data_routes() if method != "GET"]
+    assert len(writes) > 20
+    for method, path in writes:
+        assert public.request(method, path, json={}).status_code == 401, (method, path)
+
+
+def test_public_view_edits_after_login(public):
+    assert public.post("/api/recipes", json={"name": "Soup"}).status_code == 401
+    login(public)
+    assert public.get("/api/session").json() == {"can_edit": True, "public_view": True}
+    assert public.post("/api/recipes", json={"name": "Soup"}).status_code == 201
+    public.post("/api/logout")
+    assert public.post("/api/recipes", json={"name": "Stew"}).status_code == 401
+    assert public.get("/api/recipes").json()["total"] == 1
+
+
+def test_public_view_is_off_by_default():
+    assert config.AuthSettings().public_view is False
+
+
+def test_public_view_still_needs_auth_configured(public, set_config):
+    set_config(auth={"password_hash": ""})
+    assert public.get("/api/tags").status_code == 503
+    assert public.get("/api/session").status_code == 503

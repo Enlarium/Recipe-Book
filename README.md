@@ -23,7 +23,7 @@ browser ──https──> Cloudflare Worker ──tunnel──> recipes-server 
 | Database | `src/recipes/migrations/` | PostgreSQL 17 |
 | Packaging | `packaging/` | PyInstaller executables `recipes` and `recipes-server` (Alpine, amd64), OpenRC service |
 
-The household shares one password. All settings live in one TOML file. Production runs on a 1 GB Oracle Cloud VM.
+The household shares one password. Optionally, [anyone can look around without it](docs/interface.md#looking-without-the-password) and only editing asks for it. All settings live in one TOML file. Production runs on a 1 GB Oracle Cloud VM.
 
 ## Quick start
 

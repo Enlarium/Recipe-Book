@@ -26,6 +26,7 @@
 // The whole list is loaded once and filtered and sorted here; `q` and `sort`
 // live in the URL so reloading or going back keeps them.
 
+import { canEdit, editAttrs } from "../access";
 import { api } from "../api";
 import { $, debounce, esc } from "../dom";
 import { closeEditor, EditError, field, openEditor, text } from "../editing";
@@ -352,7 +353,7 @@ function mount<T extends Item, In>(
               <span>Show archived</span></label>` : ""}
             ${cfg.open ? `<label class="check unused-toggle"><input type="checkbox" ${unused ? "checked" : ""}>
               <span>Unreferenced only</span></label>` : ""}
-            <button type="button" class="button small select-toggle" aria-pressed="false">${icon("check")}<span>Select</span></button>
+            <button type="button" class="button small select-toggle" aria-pressed="false" ${editAttrs()}>${icon("check")}<span>Select</span></button>
           </div>
           <p class="hint catalog-note" role="status" hidden></p>
         </div>
@@ -361,7 +362,7 @@ function mount<T extends Item, In>(
           ${cfg.restore ? `<button type="button" class="button restore-button" hidden>${icon("unarchive")}<span></span></button>` : ""}
           <button type="button" class="button danger delete-button" hidden>${icon("delete")}<span></span></button>
           <p class="hint catalog-note delete-reason" hidden></p>
-          <button type="button" class="button primary create-new">${icon("add")}<span class="label-long">Create New</span><span class="label-short">New</span></button>
+          <button type="button" class="button primary create-new" ${editAttrs()}>${icon("add")}<span class="label-long">Create New</span><span class="label-short">New</span></button>
         </div>
       </aside>
       <section class="results">
@@ -410,8 +411,8 @@ function mount<T extends Item, In>(
   function card(item: T): string {
     const sub = cfg.subtitle(item);
     return `<li class="entity" data-id="${esc(item.id)}">
-      <label class="entity-select" title="Select">
-        <input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? "checked" : ""} aria-label="Select ${esc(item.name)}"></label>
+      <label class="entity-select"${canEdit() ? ` title="Select"` : ""}>
+        <input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? "checked" : ""} aria-label="Select ${esc(item.name)}" ${editAttrs()}></label>
       <a class="result entity-card" href="${esc(cfg.open?.url(item) ?? recipesOf(item))}">
         ${cfg.lead?.(item) ?? ""}
         <span class="entity-text">
@@ -442,8 +443,12 @@ function mount<T extends Item, In>(
   function renderMode() {
     page.classList.toggle("archived-view", archived);
     createButton.hidden = archived || !cfg.editor;
-    const ticks = archived ? "tick to restore or delete" : cfg.merge ? "tick to merge or delete" : "tick to delete";
-    $(".catalog-hint", root).textContent = cfg.open ? `${clickWord()} to open · its count lists the recipes · ${ticks}` : `${clickWord()} to see its ${archived ? "archived " : ""}recipes · ${editHintLower()} · ${ticks}`;
+    const ticks = !canEdit() ? "" : archived ? "tick to restore or delete" : cfg.merge ? "tick to merge or delete" : "tick to delete";
+    $(".catalog-hint", root).textContent = [
+      ...(cfg.open ? [`${clickWord()} to open`, "its count lists the recipes"] : [`${clickWord()} to see its ${archived ? "archived " : ""}recipes`]),
+      cfg.open && canEdit() ? "" : editHintLower(),
+      ticks,
+    ].filter(Boolean).join(" · ");
   }
 
   function renderSelection() {
@@ -606,7 +611,7 @@ function mount<T extends Item, In>(
   }
 
   on(list, "contextmenu", (e) => {
-    if (!cfg.editor) return;
+    if (!cfg.editor || !canEdit()) return;
     const target = e.target as HTMLElement;
     if (e.shiftKey || target.closest(".editor")) return;
     const li = target.closest<HTMLElement>("li.entity");

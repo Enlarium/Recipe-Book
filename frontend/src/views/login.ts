@@ -3,13 +3,19 @@
 import { api } from "../api";
 import { $, esc } from "../dom";
 import { icon } from "../icons";
+import { CATALOG_KINDS } from "../router";
+
+const OWN_ROUTE = new RegExp(`^#/(search|recipe|${CATALOG_KINDS.join("|")})\\b`);
 
 /** Only follow `next` to one of our own hash routes. */
 export function safeNext(next: string | null): string {
-  return next && /^#\/(search|recipe)\b/.test(next) ? next : "#/search";
+  return next && OWN_ROUTE.test(next) ? next : "#/search";
 }
 
-export function mountLogin(root: HTMLElement, params: URLSearchParams, onSuccess: () => void): () => void {
+/** `publicView`: the visitor may also go on without logging in. */
+export function mountLogin(
+  root: HTMLElement, params: URLSearchParams, publicView: boolean, onSuccess: () => void,
+): () => void {
   root.innerHTML = `
     <div class="login-page">
       <form class="login-form">
@@ -18,6 +24,7 @@ export function mountLogin(root: HTMLElement, params: URLSearchParams, onSuccess
         <input id="password" class="text-input" type="password" autocomplete="current-password" required autofocus>
         <button type="submit" class="button primary">Log in</button>
         <p class="error" role="alert"></p>
+        ${publicView ? `<a class="login-skip" href="${esc(safeNext(params.get("next")))}">View without logging in</a>` : ""}
       </form>
     </div>`;
   const form = $<HTMLFormElement>(".login-form", root);

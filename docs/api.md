@@ -10,10 +10,10 @@ Request and response shapes are defined in `src/recipes/api/schemas.py`. Request
 |:--|:--|
 | `POST /api/login` `{"password": "…"}` | 204 and a session cookie, or 401. Five failed logins per 15 minutes from one client → 429 |
 | `POST /api/logout` | 204; clears the cookie |
-| `GET /api/session` | 204 when logged in, 401 when not |
+| `GET /api/session` | `{"can_edit", "public_view"}`: whether you are logged in, and whether reading needs no login. 401 when not logged in and it does |
 | `GET /api/health` | `{"status": "ok"}`; no login needed |
 
-Every other route requires the session cookie. It is HttpOnly, `SameSite=Strict`, signed with HMAC-SHA256 using `auth.session_secret`, and valid for 90 days. Nothing is stored on the server, so changing the secret logs out every session. Without `auth.password_hash` and `auth.session_secret`, protected routes answer 503.
+Every other route requires the session cookie. With `auth.public_view = true`, only the ones that change something do: any `GET` is answered without it, and every other method still gets 401. The cookie is HttpOnly, `SameSite=Strict`, signed with HMAC-SHA256 using `auth.session_secret`, and valid for 90 days. Nothing is stored on the server, so changing the secret logs out every session. Without `auth.password_hash` and `auth.session_secret`, protected routes answer 503.
 
 Behind the Cloudflare Worker, `server.proxy_secret` adds a check in front of all of this: see [Cloudflare deployment](deployment/cloudflare.md).
 

@@ -49,6 +49,8 @@ password_hash = '{password_hash}'
 session_secret = '{session_secret}'
 # true: the cookie only travels over HTTPS. Set false for plain http://localhost.
 cookie_secure = {cookie_secure}
+# true: anyone can view without the password; only editing needs it.
+public_view = false
 
 [importer]
 workspace_dir = "import"

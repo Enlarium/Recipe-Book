@@ -4,6 +4,12 @@ The interface is a single page (`frontend/`, plain TypeScript bundled by esbuild
 
 Locally, open http://localhost:8000 after starting `recipes-server` ([Local setup](local-setup.md)). Log in with the household's shared password. **Exit** in the header logs out.
 
+### Looking without the password
+
+With `auth.public_view = true` in the [configuration](configuration.md#auth), the site opens without asking for the password. Visitors can search, open recipes and files, check off ingredients, choose a configuration and print. This covers everything on the site: archived recipes and every stored original too.
+
+Everything that edits stays in its place, greyed out: Create New, Archive, the "Add …" rows, the file actions, and the tick boxes on the list tabs. Right-click opens the browser's own menu. **Log in** in the header asks for the password, returns to the same page and unlocks editing; **Exit** goes back to only looking. The server refuses changes from anyone not logged in, whatever the page shows.
+
 ## Tabs
 
 The header has seven tabs: **Recipes · Categories · Seasons · Equipment · Ingredients · Units · Files**. Every page keeps its state in the URL (`#/search?…`, `#/recipe/<id>?config=<id>`, `#/<tab>?q=&sort=`), so reloading or going back returns to the same view.
@@ -112,6 +118,7 @@ Build and watch commands are in [Build instructions](build-instructions.md#web-i
 | `frontend/src/views/` | Login, search, recipe, recipe editing, list tabs (`catalog.ts`) |
 | `frontend/src/views/recipe-print.ts`, `recipe-text.ts` | The printed sheet, and the wording it shares with the recipe page |
 | `frontend/src/files.ts` | File names and sizes, uploading, and the thumbnail made in the browser |
+| `frontend/src/access.ts` | Whether the visitor may edit or only look, and the greyed-out controls |
 | `frontend/src/touch.ts` | The narrow-layout breakpoint, press-and-hold editing, touch-aware hints |
 | `frontend/src/preview/` | In-browser readers for xlsx and docx (own zip and XML reader, no dependency) |
 | `frontend/src/api.ts`, `types.ts` | API calls and their types |

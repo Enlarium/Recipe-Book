@@ -7,6 +7,7 @@
 // A left click outside the editor closes it when nothing changed, or flashes it
 // when something did; either way that click does nothing else.
 
+import { canEdit } from "./access";
 import { HttpError } from "./api";
 import { esc } from "./dom";
 import { icon, type IconName } from "./icons";
@@ -121,7 +122,7 @@ export function errorMessage(err: unknown): string {
 }
 
 export function openEditor(o: EditorOptions): HTMLFormElement | null {
-  if (!claimEditor()) {
+  if (!canEdit() || !claimEditor()) {
     if (o.created) o.host.remove();
     return null;
   }

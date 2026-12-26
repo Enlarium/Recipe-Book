@@ -83,6 +83,8 @@ class AuthSettings:
     password_hash: str = ""
     session_secret: str = ""
     cookie_secure: bool = True
+    # Anyone may read without the password; every change still needs a login.
+    public_view: bool = False
 
 
 @dataclass(frozen=True)

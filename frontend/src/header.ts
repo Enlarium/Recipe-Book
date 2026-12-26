@@ -1,4 +1,5 @@
-// The top bar: brand, the section tabs, a pill with page info, and Exit (log out).
+// The top bar: brand, the section tabs, a pill with page info, and Exit (log out)
+// or, when looking around without the password, Log in.
 
 import { $, esc } from "./dom";
 import { icon, type IconName } from "./icons";
@@ -46,6 +47,8 @@ export function setHeaderInfo(info: HeaderInfo | null): void {
   pill.innerHTML = `${info.icon ? icon(info.icon) : ""}${short}`;
 }
 
-export function setLoggedIn(loggedIn: boolean): void {
-  $("#logout").hidden = !loggedIn;
+/** Exit for someone logged in, Log in for someone only looking, nothing on the login page. */
+export function setSessionButtons(show: "exit" | "login" | null): void {
+  $("#logout").hidden = show !== "exit";
+  $("#login").hidden = show !== "login";
 }

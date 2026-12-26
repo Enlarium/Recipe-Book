@@ -275,3 +275,10 @@ export type Preview =
   | { kind: "sheets"; sheets: Sheet[]; active: number }
   | { kind: "document"; blocks: DocBlock[] }
   | { kind: "text"; text: string; truncated: boolean };
+
+export interface Session {
+  /** Logged in, so allowed to make changes. */
+  can_edit: boolean;
+  /** Anyone may look without logging in. */
+  public_view: boolean;
+}

@@ -8,6 +8,7 @@
 // and paging with the same seed neither repeats nor skips recipes.
 // "Show archived" (archived=1) searches the archived recipes instead.
 
+import { editAttrs } from "../access";
 import { api } from "../api";
 import { ingredientAutocomplete } from "../autocomplete";
 import { closeEditor, EditError, openEditor, text } from "../editing";
@@ -222,7 +223,7 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
           </div>
         </div>
         <div class="sidebar-actions">
-          <button type="button" class="button primary create-new" title="Start a new recipe">${icon("add")}<span class="label-long">Create New</span><span class="label-short">New</span></button>
+          <button type="button" class="button primary create-new" ${editAttrs("Start a new recipe")}>${icon("add")}<span class="label-long">Create New</span><span class="label-short">New</span></button>
         </div>
       </aside>
       <section class="results" aria-live="polite">

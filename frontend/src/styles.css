@@ -207,6 +207,7 @@ h1, h2, h3 { margin: 0; }
 .topbar-start, .topbar-end { display: flex; align-items: center; }
 .topbar-start { gap: var(--g-xl); }
 .topbar-end { gap: var(--g-md); }
+.topbar-end > [hidden] { display: none; }
 
 .brand {
   display: flex;
@@ -330,6 +331,7 @@ h1, h2, h3 { margin: 0; }
 .sidebar-actions { padding-top: var(--g-md); border-top: 1px solid var(--outline-variant); }
 .create-new { width: 100%; }
 .create-new[hidden] { display: none; }
+.button.primary.create-new:disabled { background: var(--surface-container); border-color: var(--outline-variant); color: var(--on-surface-variant); }
 
 .searchbar { position: relative; display: flex; align-items: center; }
 .searchbar input {
@@ -783,7 +785,16 @@ h1, h2, h3 { margin: 0; }
 :is(.ingredient-list, .instructions, .menu):hover > .list-add, .list-add:focus-visible,
 .list-add:only-child { opacity: 1; }
 .list-add:hover { border-color: var(--outline-variant); color: var(--primary); }
+.list-add[aria-disabled="true"], .list-add[aria-disabled="true"]:hover {
+  border-color: transparent;
+  background: none;
+  color: color-mix(in srgb, var(--on-surface-variant) 50%, transparent);
+  cursor: default;
+}
+.list-add[aria-disabled="true"] .icon { color: inherit; }
 .menu > .list-add { border-radius: 0; opacity: 1; }
+/* Only looking (access.ts): no outline, since a right-click edits nothing. */
+.read-only .editable:hover:not(.editing) { box-shadow: none; }
 .ingredients-pane { display: flex; flex-direction: column; }
 .ingredient-list { flex: 1 0 auto; }
 .ingredient-list > .list-add { flex: 1 0 auto; align-items: flex-start; min-height: 48px; }
@@ -843,7 +854,8 @@ h1, h2, h3 { margin: 0; }
   font-size: 12px;
   font-weight: 700;
 }
-.link-button:hover { text-decoration: underline; }
+.link-button:hover:not(:disabled) { text-decoration: underline; }
+:is(.link-button, button.menu-item):disabled { cursor: default; opacity: 0.5; color: var(--on-surface-variant); }
 
 .option-fields { display: flex; flex-direction: column; gap: var(--g-sm); margin: 0; padding: 0; border: 0; min-width: 0; }
 .option-fields.substitution {
@@ -907,6 +919,7 @@ h1, h2, h3 { margin: 0; }
 .login-form label { font-weight: 700; }
 .login-form .button { margin-top: var(--g-sm); }
 .login-form .error { min-height: 1.3em; margin: 0; }
+.login-skip { justify-self: center; align-self: center; font-size: 13px; color: var(--on-surface-variant); }
 
 body[data-view="login"] .tabs { visibility: hidden; }
 
@@ -1021,6 +1034,7 @@ body[data-view="login"] .tabs { visibility: hidden; }
   transition: opacity var(--t-state);
 }
 .entity-select input { accent-color: var(--primary); width: 16px; height: 16px; margin: 0; cursor: pointer; }
+.entity-select:has(input:disabled), .entity-select input:disabled { cursor: default; }
 .entity:hover .entity-select, .entity-select:focus-within, .selecting .entity-select,
 .entity-select:has(input:checked) { opacity: 1; }
 .entity:has(.entity-select input:checked) .entity-card {
@@ -1042,6 +1056,7 @@ body[data-view="login"] .tabs { visibility: hidden; }
 .source-add { margin-top: var(--g-xs); padding-top: var(--g-xs); border-top: 1px solid var(--outline-variant); }
 button.menu-item { width: 100%; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
 button.menu-item:hover { background: var(--surface-container); }
+button.menu-item:disabled:hover { background: none; }
 .role-badge {
   display: inline-block;
   padding: 0 var(--g-xs);
@@ -1246,7 +1261,7 @@ button.menu-item:hover { background: var(--surface-container); }
   }
   .topbar-start { grid-area: start; min-width: 0; }
   .topbar-end { grid-area: end; justify-content: flex-end; gap: var(--g-sm); min-width: 0; }
-  #logout { flex-shrink: 0; }
+  #logout, #login { flex-shrink: 0; }
   .brand { gap: var(--g-xs); }
   .brand-icon { font-size: 22px; }
   .brand-name { font-size: 20px; line-height: 26px; letter-spacing: 0; white-space: nowrap; }
@@ -1392,7 +1407,7 @@ button.menu-item:hover { background: var(--surface-container); }
   .list-add { opacity: 1; border-color: var(--outline-variant); }
   .menu > .list-add { border-color: transparent; }
   :is(.editable, .recipe-header.editable):hover:not(.editing) { box-shadow: none; }
-  :is([data-edit], .entity-card, .ingredient, #header-info) {
+  body:not(.read-only) :is([data-edit], .entity-card, .ingredient, #header-info) {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;

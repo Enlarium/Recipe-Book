@@ -5,12 +5,16 @@ HttpOnly cookie holding a token signed with HMAC-SHA256; every protected
 route checks that token. Nothing is stored on the server, so changing
 ``auth.session_secret`` logs out every session.
 
+With ``auth.public_view`` anyone may read (GET) without logging in; every
+other method still needs the cookie. So a GET route must never change data.
+
 Configuration (the ``[auth]`` section of the config file):
 
 - ``password_hash``: from ``recipes auth hash-password``.
 - ``session_secret``: from ``recipes auth new-secret``.
 - ``cookie_secure``: ``true`` (default) sends the cookie over HTTPS only;
   set ``false`` for plain-http local development.
+- ``public_view``: ``true`` lets anyone read without the password.
 
 Without a password hash and a secret, protected routes answer 503.
 """
@@ -52,6 +56,7 @@ class AuthConfig:
     password_hash: str
     secret: bytes
     cookie_secure: bool
+    public_view: bool
 
 
 def load_config() -> AuthConfig | None:
@@ -63,7 +68,7 @@ def load_config() -> AuthConfig | None:
     secret = settings.session_secret.strip().encode()
     if not password_hash or len(secret) < _MIN_SECRET_BYTES:
         return None
-    return AuthConfig(password_hash, secret, settings.cookie_secure)
+    return AuthConfig(password_hash, secret, settings.cookie_secure, settings.public_view)
 
 
 def _config() -> AuthConfig:
@@ -149,15 +154,33 @@ _hashing = threading.Lock()
 # --- FastAPI glue ------------------------------------------------------------
 
 
+#: The methods ``auth.public_view`` opens to everyone. Anything else is a change.
+READ_METHODS = frozenset({"GET", "HEAD"})
+
+
+def _logged_in(config: AuthConfig, request: Request) -> bool:
+    return token_is_valid(config.secret, request.cookies.get(COOKIE_NAME))
+
+
 def require_auth(request: Request) -> None:
-    """Dependency for protected routes: 401 without a valid session cookie."""
+    """Dependency for protected routes: 401 without a valid session cookie,
+    unless the request only reads and ``auth.public_view`` is on."""
     config = _config()
-    if not token_is_valid(config.secret, request.cookies.get(COOKIE_NAME)):
+    if config.public_view and request.method in READ_METHODS:
+        return
+    if not _logged_in(config, request):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not logged in")
 
 
 class LoginIn(BaseModel):
     password: str
+
+
+class SessionOut(BaseModel):
+    #: Logged in, so allowed to make changes.
+    can_edit: bool
+    #: Anyone may read without logging in.
+    public_view: bool
 
 
 router = APIRouter(prefix="/api", tags=["auth"])
@@ -195,10 +218,14 @@ def logout(response: Response) -> None:
     )
 
 
-@router.get("/session", status_code=status.HTTP_204_NO_CONTENT)
-def session_status(request: Request) -> None:
-    """204 when logged in, 401 when not (503 when auth isn't configured)."""
-    require_auth(request)
+@router.get("/session")
+def session_status(request: Request) -> SessionOut:
+    """What this visitor may do; 401 when that is nothing (503 when auth isn't configured)."""
+    config = _config()
+    can_edit = _logged_in(config, request)
+    if not can_edit and not config.public_view:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not logged in")
+    return SessionOut(can_edit=can_edit, public_view=config.public_view)
 
 
 if __name__ == "__main__":

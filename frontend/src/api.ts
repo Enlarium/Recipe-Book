@@ -12,6 +12,7 @@ import type {
   RecipeDetail,
   RecipePatch,
   SearchResults,
+  Session,
   StoredFile,
   TagCategory,
   TagDetail,
@@ -191,10 +192,10 @@ export const api = {
     await fetch("/api/logout", { method: "POST", credentials: "same-origin" });
   },
 
-  /** 'ok', 'login' (no valid session), or an error message (e.g. auth not configured). */
-  async session(): Promise<"ok" | "login" | string> {
+  /** What this visitor may do, 'login' (nothing before logging in), or an error message (e.g. auth not configured). */
+  async session(): Promise<Session | "login" | string> {
     const res = await fetch("/api/session", { credentials: "same-origin" });
-    if (res.ok) return "ok";
+    if (res.ok) return res.json() as Promise<Session>;
     if (res.status === 401) return "login";
     return detail(res);
   },

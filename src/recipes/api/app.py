@@ -1,6 +1,7 @@
 """FastAPI app: the JSON API under ``/api`` plus the web interface at ``/``.
 
-Every data route requires a session cookie (see :mod:`recipes.api.auth`).
+Every data route requires a session cookie (see :mod:`recipes.api.auth`);
+with ``auth.public_view`` only the ones that change something do.
 The static files are public: they hold no data.
 
 Run with ``recipes-server`` (see :mod:`recipes.server`). In development,
