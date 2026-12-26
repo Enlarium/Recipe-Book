@@ -173,7 +173,7 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
         <aside class="ingredients-pane" aria-label="Ingredients">
           <div class="pane-heading">
             <h2>Ingredients</h2>
-            <span class="hint">${clickWord()} to check off<br>${EDIT_HINT}</span>
+            <span class="hint">${clickWord()} to check off · ${EDIT_HINT}</span>
           </div>
           <ul class="ingredient-list" data-list="lines"></ul>
         </aside>

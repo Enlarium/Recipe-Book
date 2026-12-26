@@ -1,11 +1,11 @@
 // Search page (recipe_search.html): a filter sidebar on the left, results on the right.
 // Narrow screens (recipe_search_mobile.html): the search box, a Filters button
-// with a removable chip per active filter, and the filters in a drawer below.
+// with a removable chip per active filter, and the filters in a panel that slides over the page.
 //
-// Every filter lives in the URL (#/search?q=&tag=&ing=&ex=&opt=&n=&time=&unit=&archived=&seed=),
+// Every filter lives in the URL (#/search?q=&tag=&ing=&ex=&opt=&n=&time=&unit=&archived=&sort=&dir=&seed=),
 // so reloading or going back restores the same search in the same order.
-// Each change of filter draws a new random seed: results come back shuffled,
-// and paging with the same seed neither repeats nor skips recipes.
+// Unless another sort is chosen, results come back shuffled: each change of filter
+// draws a new random seed, and paging with the same seed neither repeats nor skips recipes.
 // "Show archived" (archived=1) searches the archived recipes instead.
 
 import { editAttrs } from "../access";
@@ -18,6 +18,7 @@ import { icon, type IconName } from "../icons";
 import { cachedTags, cachedUnits, ingredientNames, loadTags, loadUnits } from "../lookups";
 import { createPopover } from "../popover";
 import { navigate, recipeHash, replaceHash, searchHash } from "../router";
+import { readSort, sortRow, wireSort, writeSort, type SortField, type SortOrder } from "../sort";
 import { isNarrow, onLayoutChange, revealTop } from "../touch";
 import { input } from "./recipe-edit";
 import type { Ingredient, RecipeSummary, Tag } from "../types";
@@ -51,6 +52,12 @@ const INGREDIENT_KINDS: { kind: IngredientKind; param: string; label: string; hi
   { kind: "optional", param: "opt", label: "Optional Ingredients", hint: "", icon: null },
 ];
 
+const SORTS: SortField[] = [
+  { value: "shuffled", label: "Shuffled", unordered: true },
+  { value: "name", label: "Name" },
+  { value: "category", label: "Category" },
+];
+
 interface Filters {
   q: string;
   tags: string[];
@@ -61,12 +68,9 @@ interface Filters {
   times: string[]; // total-time ranges, see TIME_RANGES
   units: string[]; // recipes using any of these units (from the Units tab)
   archived: boolean; // search the archived recipes instead of the active ones
-  seed: string;
+  sort: SortOrder;
+  seed: string; // the shuffled order
 }
-
-
-/** Whether the narrow layout's filter drawer is open; kept while moving between pages. */
-let drawerOpen = false;
 
 function newSeed(): string {
   return Math.random().toString(36).slice(2, 10);
@@ -88,6 +92,7 @@ function readFilters(p: URLSearchParams): Filters {
     times: [...new Set(times)],
     units: p.getAll("unit"),
     archived: p.get("archived") === "1",
+    sort: readSort(p, SORTS),
     seed: p.get("seed") || newSeed(),
   };
 }
@@ -103,7 +108,8 @@ function urlParams(f: Filters): URLSearchParams {
   for (const t of f.times) p.append("time", t);
   for (const u of f.units) p.append("unit", u);
   if (f.archived) p.set("archived", "1");
-  p.set("seed", f.seed);
+  writeSort(p, SORTS, f.sort);
+  if (f.sort.field === "shuffled") p.set("seed", f.seed);
   return p;
 }
 
@@ -118,7 +124,11 @@ function apiParams(f: Filters, offset: number): URLSearchParams {
   for (const t of f.times) p.append("time", t);
   for (const u of f.units) p.append("unit", u);
   if (f.archived) p.set("archived", "1");
-  p.set("seed", f.seed);
+  if (f.sort.field === "shuffled") p.set("seed", f.seed);
+  else {
+    p.set("sort", f.sort.field);
+    if (f.sort.desc) p.set("desc", "1");
+  }
   p.set("limit", String(PAGE_SIZE));
   p.set("offset", String(offset));
   return p;
@@ -175,7 +185,7 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
   ) => target.addEventListener(type, handler as EventListener, { signal: ac.signal });
 
   root.innerHTML = `
-    <div class="search-page${drawerOpen ? " filters-open" : ""}">
+    <div class="search-page">
       <aside class="sidebar" aria-label="Recipe filters">
         <div class="sidebar-filters">
           <form class="searchbar" role="search">
@@ -183,14 +193,19 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
                    value="${esc(f.q)}" autocomplete="off">
             <button type="submit" class="searchbar-button" aria-label="Search">${icon("search")}</button>
           </form>
+          ${sortRow(SORTS, f.sort)}
           <div class="mobile-bar">
-            <button type="button" class="button filters-toggle" aria-controls="filter-drawer" aria-expanded="${drawerOpen}">
+            <button type="button" class="button filters-toggle" aria-controls="filter-drawer" aria-expanded="false">
               ${icon("tune", "icon-primary")}<span>Filters</span><span class="filters-count" hidden></span>
             </button>
             <div class="chips filter-summary" aria-label="Active filters"></div>
           </div>
+          <div class="drawer-backdrop"></div>
           <div class="filter-drawer" id="filter-drawer">
-          <div class="drawer-rule" aria-hidden="true"></div>
+          <div class="drawer-head">
+            ${icon("tune", "icon-primary")}<h2 id="drawer-title">Filters</h2>
+            <button type="button" class="icon-button small" data-drawer-close aria-label="Close filters">${icon("close")}</button>
+          </div>
           <div class="filter-list">
             ${TAG_BUTTONS.slice(0, 2).map(tagButton).join("")}
             <button type="button" class="tile filter-button" data-time aria-haspopup="true"></button>
@@ -220,6 +235,7 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
           </div>
           <label class="check archived-toggle"><input type="checkbox" ${f.archived ? "checked" : ""}>
             <span>Show archived recipes</span></label>
+          <div class="drawer-foot"><button type="button" class="button primary" data-drawer-close>Done</button></div>
           </div>
         </div>
         <div class="sidebar-actions">
@@ -329,13 +345,15 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
     }
   }
 
-  /** A filter changed: shuffle anew and start from the first page. */
+  /** A filter or the sort changed: shuffle anew (if shuffled) and start from the first page. */
   function search() {
     f.seed = newSeed();
     saveUrl();
     renderControls();
     void loadPage(true);
   }
+
+  wireSort(root, SORTS, f.sort, search, ac.signal);
 
   // Wide, the results pane scrolls; narrow, the whole document does.
   const sentinel = $(".sentinel", root);
@@ -465,12 +483,43 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
     $(".filters-toggle", root).setAttribute("aria-label", count ? `Filters (${count} active)` : "Filters");
   }
 
-  on($(".filters-toggle", root), "click", (e) => {
-    drawerOpen = !drawerOpen;
-    $(".search-page", root).classList.toggle("filters-open", drawerOpen);
-    (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(drawerOpen));
+  // The filters slide over the page as a dialog; everything behind it is inert.
+  const drawer = $(".filter-drawer", root);
+  const drawerToggle = $(".filters-toggle", root);
+  const behind = [$(".topbar"), resultsPane, $(".searchbar", root), $(".sort-row", root), $(".mobile-bar", root), actions];
+  let drawerOpen = false;
+
+  function setDrawer(open: boolean) {
+    if (open === drawerOpen) return;
+    drawerOpen = open;
     pop.close();
+    $(".search-page", root).classList.toggle("filters-open", open);
+    document.documentElement.classList.toggle("scroll-locked", open);
+    drawerToggle.setAttribute("aria-expanded", String(open));
+    for (const el of behind) el.inert = open;
+    if (open) {
+      drawer.setAttribute("role", "dialog");
+      drawer.setAttribute("aria-modal", "true");
+      drawer.setAttribute("aria-labelledby", "drawer-title");
+      $("[data-drawer-close]", drawer).focus();
+    } else {
+      for (const name of ["role", "aria-modal", "aria-labelledby"]) drawer.removeAttribute(name);
+      drawerToggle.focus();
+    }
+  }
+
+  on(drawerToggle, "click", () => setDrawer(true));
+  on($(".drawer-backdrop", root), "click", () => setDrawer(false));
+  on(drawer, "click", (e) => {
+    if ((e.target as HTMLElement).closest("[data-drawer-close]")) setDrawer(false);
   });
+  onLayoutChange(() => setDrawer(false), ac.signal);
+  // Capture: runs before the popover's own Escape, which closes only the popover.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !drawerOpen || !popover.hidden) return;
+    if ((e.target as HTMLElement).closest(".ingredient-input")) return; // clears the box
+    setDrawer(false);
+  }, { signal: ac.signal, capture: true });
 
   on($(".filter-summary", root), "click", (e) => {
     const remove = (e.target as HTMLElement).closest(".chip-remove")?.closest<HTMLElement>("[data-remove]")?.dataset.remove;
@@ -660,6 +709,7 @@ export function mountSearch(root: HTMLElement, params: URLSearchParams): () => v
   }
 
   return () => {
+    setDrawer(false); // or the top bar would stay inert on the next page
     ac.abort();
     closeEditor(false);
     loading?.abort();

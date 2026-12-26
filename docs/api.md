@@ -45,12 +45,14 @@ Behind the Cloudflare Worker, `server.proxy_secret` adds a check in front of all
 | `max_minutes` | Total time at most this many minutes |
 | `unit` (repeatable) | Uses any of these units |
 | `archived` | `1`: search the archived recipes instead of the active ones |
-| `seed` | Random order, stable for the seed, so pages don't overlap. Without it, results sort by name |
+| `sort` | `name`, or `category`: by the recipe's alphabetically first category, then by name, with recipes that have no category last in either direction |
+| `desc` | `1`: reverse the sort. Within a category, names stay A to Z |
+| `seed` | Random order, stable for the seed, so pages don't overlap. Ignored with `sort`. Without either, results sort by name |
 | `limit`, `offset` | Paging: `limit` 1–200 (default 50), `offset` ≥ 0 |
 
 Recipes without recorded times never match `time` or `max_minutes`.
 
-"Random selection of recipes that fulfil a set of tags" is this search with a `seed`: the interface sends a new seed for each search and keeps it while paging.
+"Random selection of recipes that fulfil a set of tags" is this search with a `seed`: unless a sort is chosen, the interface sends a new seed for each search and keeps it while paging.
 
 ## Editing recipes
 

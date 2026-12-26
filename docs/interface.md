@@ -1,6 +1,6 @@
 # Web interface
 
-The interface is a single page (`frontend/`, plain TypeScript bundled by esbuild). The visual baseline is the mockups in `interface/`: the desktop screens from 1024 pixels wide, and the `_mobile` variants below that (see [Phones and narrow windows](#phones-and-narrow-windows)). It talks to the server only through the [HTTP API](api.md).
+The interface is a single page (`frontend/`, plain TypeScript bundled by esbuild). The visual baseline is the mockups in `interface/`, each in light and dark: the desktop screens from 1024 pixels wide, and the `_mobile` variants below that (see [Phones and narrow windows](#phones-and-narrow-windows)). It talks to the server only through the [HTTP API](api.md).
 
 Locally, open http://localhost:8000 after starting `recipes-server` ([Local setup](local-setup.md)). Log in with the household's shared password. **Exit** in the header logs out.
 
@@ -18,7 +18,7 @@ Spreadsheet and Word previews keep a white page in dark mode, because the files 
 
 ## Tabs
 
-The header has seven tabs: **Recipes · Categories · Seasons · Equipment · Ingredients · Units · Files**. Every page keeps its state in the URL (`#/search?…`, `#/recipe/<id>?config=<id>`, `#/<tab>?q=&sort=`), so reloading or going back returns to the same view.
+The header has seven tabs: **Recipes · Categories · Seasons · Equipment · Ingredients · Units · Files**. Every page keeps its state in the URL (`#/search?…`, `#/recipe/<id>?config=<id>`, `#/<tab>?q=&sort=&dir=`), so reloading or going back returns to the same view.
 
 ## Searching
 
@@ -30,7 +30,9 @@ The Recipes tab is a search page with a filter sidebar:
 - total time ranges (30 minutes or less, 30 minutes–1 hour, 1–2 hours, 2–4 hours, over 4 hours), combined with OR
 - units, set from the Units tab
 
-Results come in a random order: each new search reshuffles, and scrolling down loads more in the same order. That shuffled list is the random selection of recipes that fit the filters. Each result shows its [display image](#files-on-a-recipe) as a small thumbnail. **Show archived recipes** at the bottom of the sidebar searches the archived recipes instead, with the same filters; a filter on an archived tag shows as a chip. The exact matching rules are in [HTTP API → Searching](api.md#searching).
+Results come **shuffled**: each new search reshuffles, and scrolling down loads more in the same order. That shuffled list is the random selection of recipes that fit the filters. The sort menu under the search box orders them by **name** or **category** instead, and the button beside it switches between ascending and descending. By category, a recipe goes under its alphabetically first one, and recipes without a category come last in both directions.
+
+Each result shows its [display image](#files-on-a-recipe) as a small thumbnail. **Show archived recipes** at the bottom of the sidebar searches the archived recipes instead, with the same filters; a filter on an archived tag shows as a chip. The exact matching rules are in [HTTP API → Searching](api.md#searching).
 
 ## A recipe
 
@@ -81,7 +83,7 @@ A **configuration** has its own name, description, servings and ingredient list;
 
 ## The list tabs
 
-Categories, Seasons, Equipment, Ingredients and Units each show a sidebar with a name search, a sort menu (by name or by number of recipes) and **Create New**, and a card per item with the number of active recipes that use it. A parent's count includes its children's recipes.
+Categories, Seasons, Equipment, Ingredients and Units each show a sidebar with a name search, a sort menu (by name or by number of recipes) with a button for ascending or descending, and **Create New**, and a card per item with the number of active recipes that use it. A parent's count includes its children's recipes.
 
 - **Click** a card to open the recipe search filtered by that item.
 - **Right-click** a card to edit it in place: name, description and parent; aliases on ingredients (one row per alias); abbreviation and type on units.
@@ -95,7 +97,7 @@ Categories, Seasons, Equipment, Ingredients and Units each show a sidebar with a
 Every stored file, attached or not, with how many times recipes refer to it. Being a recipe's attachment, its origin and its display image each count as one reference, so an imported original usually has two from the same recipe.
 
 - **Click** a card to open the file. A type the viewer can't show is downloaded.
-- **Click the count** to list the recipes that use the file and what for, archived recipes included. Each one links to its recipe.
+- **Click the count** to open a list of the recipes that use the file and what for, archived recipes included. Each one links to its recipe.
 - Search by name, sort by name or number of references, or tick **Unreferenced only** to see just the files nothing uses.
 - Tick cards and choose **Delete selected**. As on the other tabs, only files nothing uses can go: while any ticked file is in use, the button is disabled and its tooltip names those files. Files can't be archived, so an archived recipe keeps its files from being deleted, as on Units.
 
@@ -107,10 +109,10 @@ Files are added on a recipe's page, so this tab has no Create New, and right-cli
 
 Below 1024 pixels wide (phones, tablets held upright, a narrowed window) the page switches to one column, as in the `interface/*_mobile` mockups. Everything above works the same; only the layout and a few controls change:
 
-- The header keeps the brand, the pill, the light/dark button and **Exit** on one row; the tabs scroll sideways underneath, and the pill text is shortened (for example "4★ · 55m · 6 srv"). On a small phone, a recipe page shows only the brand's icon, to leave room for the pill.
-- **Recipes:** under the search box, **Filters** (with the number of active filters) opens and closes the filter drawer, and each active filter shows as a chip next to it; × on a chip removes that filter. **New** is Create New. Results load as the page scrolls.
+- The header keeps the brand, the pill, the light/dark button and **Exit** on one row; the tabs scroll sideways underneath, and the pill text is shortened (for example "4★ · 55m · 6 srv"). On a small phone, a recipe page shows only the brand's icon, to leave room for the pill; on the smallest, every page does.
+- **Recipes:** under the search box, **Filters** (with the number of active filters) slides the filters in over the page (**Done**, ×, Escape or a tap beside them closes them), and each active filter shows as a chip next to it; × on a chip removes that filter. **New** is Create New. Results load as the page scrolls.
 - **A recipe:** name and description, the photo (when the recipe has one), the ingredients, then the instructions, notes and tags. The footer with the source list, the configuration, Print and Archive stays at the bottom of the screen.
-- **List tabs:** search, sort and **New** share a row (Files has no New). **Select** shows the tick boxes (a wide screen shows them on hover); **Done** hides them again and clears the selection. When a ticked item is still in use, the reason is printed under **Delete selected**.
+- **List tabs:** the search box has a row of its own, and sort and **New** share the next one (Files has no New). **Select** shows the tick boxes (a wide screen shows them on hover); **Done** hides them again and clears the selection. When a ticked item is still in use, the reason is printed under **Delete selected**.
 - **Press and hold** (about half a second) on a touch screen does what right-click does: it opens the editor. The tap that ends the press does nothing else. On a touch screen, sections that can be edited this way can't be selected as text. The "Add …" rows at the end of lists are always shown, since there is no hover.
 - Text fields use 16-pixel text on touch screens so that iOS doesn't zoom in when one is focused.
 
@@ -124,6 +126,7 @@ Build and watch commands are in [Build instructions](build-instructions.md#web-i
 | `frontend/src/theme.ts`, `header.ts` | The light or dark theme on load, and the top bar with its toggle. The colours are at the top of `styles.css` |
 | `frontend/src/views/` | Login, search, recipe, recipe editing, list tabs (`catalog.ts`) |
 | `frontend/src/views/recipe-print.ts`, `recipe-text.ts` | The printed sheet, and the wording it shares with the recipe page |
+| `frontend/src/sort.ts` | The sort menu and its direction button, on the search page and the list tabs |
 | `frontend/src/files.ts` | File names and sizes, uploading, and the thumbnail made in the browser |
 | `frontend/src/access.ts` | Whether the visitor may edit or only look, and the greyed-out controls |
 | `frontend/src/touch.ts` | The narrow-layout breakpoint, press-and-hold editing, touch-aware hints |

@@ -260,3 +260,33 @@ def test_seeded_order_is_stable_and_pages_cleanly(session, pantry):
     assert pages == everything
     orders = {tuple(r.name for r in repo.search_recipes(session, seed=str(s), limit=None)) for s in range(10)}
     assert len(orders) > 1
+
+
+def test_sort_by_name_both_ways_and_paged(session, tagged):
+    ascending = ["100% Rye Bread", "Beef Stew", "Rye_Bread", "Tomato Soup", "Winter Chili"]
+    assert names(repo.search_recipes(session, sort="name", seed="ignored")) == ascending
+    assert names(repo.search_recipes(session, sort="name", descending=True)) == ascending[::-1]
+    pages = [n for off in range(0, 6, 2)
+             for n in names(repo.search_recipes(session, sort="name", descending=True, limit=2, offset=off))]
+    assert pages == ascending[::-1]
+
+
+def test_sort_by_category(session, tagged):
+    tags, recipes = tagged
+    # In two categories: the alphabetically first one (Soup, not Stew) counts. Seasons don't.
+    repo.tag_recipe(session, recipes["under"].id, tags["stew"].id)
+    repo.tag_recipe(session, recipes["under"].id, tags["soup"].id)
+    uncategorised = ["100% Rye Bread", "Winter Chili"]
+    ascending = ["Rye_Bread", "Tomato Soup", "Beef Stew", *uncategorised]
+    descending = ["Beef Stew", "Rye_Bread", "Tomato Soup", *uncategorised]
+    assert names(repo.search_recipes(session, sort="category")) == ascending
+    assert names(repo.search_recipes(session, sort="category", descending=True)) == descending
+    for desc, expected in ((False, ascending), (True, descending)):
+        pages = [n for off in range(0, 6, 2)
+                 for n in names(repo.search_recipes(session, sort="category", descending=desc, limit=2, offset=off))]
+        assert pages == expected
+
+
+def test_unknown_sort_is_refused(session):
+    with pytest.raises(ValueError):
+        repo.search_recipes(session, sort="rating")

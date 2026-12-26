@@ -156,6 +156,16 @@ def test_search_ingredient_filters(client, session, data):
     assert names(optional_ingredient=str(beef.id), min_optional=0) == ["Beef Stew", "Tomato Soup"]
 
 
+def test_search_sort_parameters(client, data):
+    def names(**params):
+        return [x["name"] for x in client.get("/api/recipes", params=params).json()["items"]]
+
+    assert names(sort="name") == ["Beef Stew", "Tomato Soup"]
+    assert names(sort="name", desc=1, seed="abc") == ["Tomato Soup", "Beef Stew"]
+    assert names(sort="category", desc=1) == names(sort="category")[::-1]
+    assert client.get("/api/recipes", params={"sort": "rating"}).status_code == 422
+
+
 def test_search_seeded_order_pages(client, data):
     def page(offset):
         r = client.get("/api/recipes", params={"seed": "abc", "limit": 1, "offset": offset})

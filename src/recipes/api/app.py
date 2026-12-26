@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from functools import cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import anyio.to_thread
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -139,13 +139,16 @@ def search_recipes(
     max_minutes: Annotated[int | None, Query(ge=0)] = None,
     time: Annotated[list[str], Query()] = [],
     unit: IdList = [],
+    sort: Literal["name", "category"] | None = None,
+    desc: bool = False,
     seed: Annotated[str | None, Query(max_length=64)] = None,
     archived: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
-    """Recipes matching every filter. With ``seed`` they come in a random
-    order that stays the same for that seed, so pages don't overlap.
+    """Recipes matching every filter, sorted by ``sort`` (``desc`` reverses it).
+    Without ``sort``, ``seed`` gives a random order that stays the same for
+    that seed, so pages don't overlap.
 
     ``time`` is a total-time range in minutes, ``low-high``, ``low-`` or
     ``-high``; a recipe matches if it falls in any of them. ``archived``
@@ -162,7 +165,7 @@ def search_recipes(
         unit_ids=unit,
         archived_only=archived,
     )
-    recipes = repository.search_recipes(session, criteria, seed=seed, limit=limit, offset=offset)
+    recipes = repository.search_recipes(session, criteria, sort=sort, descending=desc, seed=seed, limit=limit, offset=offset)
     total = repository.count_recipes(session, criteria)
     thumbs = repository.recipe_thumbnails(session, (r.id for r in recipes))
     return SearchResults(total=total, items=[RecipeSummary.of(r, thumbs.get(r.id)) for r in recipes])

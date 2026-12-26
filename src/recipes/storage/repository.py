@@ -451,10 +451,24 @@ def _search_filters(session: Session, c: SearchCriteria) -> list:
     return filters
 
 
+def _first_category():
+    """The alphabetically first of a recipe's categories, or NULL."""
+    return (
+        select(func.min(func.lower(Tag.name)))
+        .join(recipe_tag, recipe_tag.c.tag_id == Tag.id)
+        .join(TagCategory, TagCategory.id == Tag.category_id)
+        .where(recipe_tag.c.recipe_id == Recipe.id, TagCategory.name == "Recipe category")
+        .correlate(Recipe)
+        .scalar_subquery()
+    )
+
+
 def search_recipes(
     session: Session,
     criteria: SearchCriteria | None = None,
     *,
+    sort: str | None = None,
+    descending: bool = False,
     seed: str | None = None,
     limit: int | None = 50,
     offset: int = 0,
@@ -462,14 +476,23 @@ def search_recipes(
 ) -> list[Recipe]:
     """Recipes matching ``criteria`` (or the same fields given as keywords).
 
-    Sorted by name, or, when ``seed`` is given, in a random order that is
-    stable for that seed so that paging neither repeats nor skips recipes.
+    ``sort`` is "name", or "category": the recipe's first category
+    alphabetically, then the name; recipes without one come last either way.
+    ``descending`` reverses the sort (within a category, names stay A to Z).
+    Without ``sort`` the order is by name, or, when ``seed`` is given, random
+    but stable for that seed. Paging neither repeats nor skips recipes.
     """
     criteria = criteria or SearchCriteria(**criteria_fields)
-    if seed is not None:
+    name = func.lower(Recipe.name)
+    if sort == "category":
+        category = _first_category()
+        order = ((category.desc() if descending else category.asc()).nulls_last(), name, Recipe.id)
+    elif sort not in (None, "name"):
+        raise ValueError(f"Unknown sort: {sort}")
+    elif sort is None and seed is not None:
         order = (func.md5(func.concat(cast(Recipe.id, Text), seed)), Recipe.id)
     else:
-        order = (func.lower(Recipe.name), Recipe.id)
+        order = (name.desc() if descending else name, Recipe.id)
     stmt = (
         select(Recipe)
         .where(*_search_filters(session, criteria))

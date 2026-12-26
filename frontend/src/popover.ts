@@ -1,7 +1,7 @@
 // A floating panel anchored to a button: tag checklists and cook time on the
 // search page, source files and configurations on the recipe page. It closes
 // on a click outside, Escape (focus returns to the button), a window resize, or
-// (narrow layout, where the document scrolls) when scrolling moves its button.
+// when scrolling (the document, or a pane around it) moves its button.
 
 export interface Popover {
   el: HTMLDivElement;
@@ -66,7 +66,7 @@ export function createPopover(parent: HTMLElement, signal: AbortSignal): Popover
   window.addEventListener("resize", close, { signal });
   window.addEventListener("scroll", () => {
     if (anchor && Math.abs(anchor.getBoundingClientRect().top - anchorTop) > 2) close();
-  }, { signal, passive: true });
+  }, { signal, passive: true, capture: true });
 
   return {
     el,

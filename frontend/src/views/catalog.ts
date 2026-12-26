@@ -1,5 +1,5 @@
 // The list tabs (interface/{categories,seasons,equipment,ingredients,units}):
-// a sidebar with a name search, a sort menu and Create New; on the right, one
+// a sidebar with a name search, a sort row and Create New; on the right, one
 // card per item with the number of recipes that use it.
 //
 // Clicking a card opens the recipe search filtered by that item. Right-click
@@ -11,8 +11,8 @@
 // recipes stay whole; anything in active use cannot be deleted. The server
 // says which applies to each item (`removal`) and checks again on delete.
 //
-// Narrow screens (interface/*_mobile): the search, sort and New in one row
-// over the list; Select shows the tick boxes, which a wide screen shows on hover.
+// Narrow screens (interface/*_mobile): the search box, then sort and New in one
+// row over the list; Select shows the tick boxes, which a wide screen shows on hover.
 //
 // "Show archived" (`archived=1` in the URL; not on Units, which are never
 // archived) lists the archived items instead, counted by archived recipes,
@@ -23,8 +23,8 @@
 // to it. Files are added on a recipe's page, so nothing is created or edited here;
 // clicking a card opens the file, and its count lists the recipes.
 //
-// The whole list is loaded once and filtered and sorted here; `q` and `sort`
-// live in the URL so reloading or going back keeps them.
+// The whole list is loaded once and filtered and sorted here; `q`, `sort` and
+// `dir` live in the URL so reloading or going back keeps them.
 
 import { canEdit, editAttrs } from "../access";
 import { api } from "../api";
@@ -34,7 +34,7 @@ import { setHeaderInfo } from "../header";
 import { awaitsExtraction, fileDetail, fileName } from "../files";
 import { icon, type IconName } from "../icons";
 import { invalidateIngredients, invalidateTags, invalidateUnits } from "../lookups";
-import { createPopover } from "../popover";
+import { readSort, sortRow, wireSort, writeSort, type SortField } from "../sort";
 import { type CatalogKind, listHash, recipeHash, replaceHash, searchHash } from "../router";
 import { clickWord, editHintLower, revealTop } from "../touch";
 import type {
@@ -43,7 +43,6 @@ import type {
 import { canView, openViewer } from "../viewer";
 import { input, textarea } from "./recipe-edit";
 
-type Sort = "alpha" | "count";
 
 interface Item {
   id: string;
@@ -68,8 +67,8 @@ interface CatalogConfig<T extends Item, In> {
   subtitle(item: T): string;
   /** The recipe search filtered to this item; absent on Files, whose cards open the file. */
   filter?(item: T): URLSearchParams;
-  /** Files: what a card opens, and the menu its count shows. */
-  open?: { url(item: T): string; show(item: T): boolean; uses(item: T): string };
+  /** Files: what a card opens, and the dialog its count shows. */
+  open?: { url(item: T): string; show(item: T): boolean; uses(item: T): void };
   /** Creating and editing; absent on Files. */
   editor?: {
     fields(item: T | null, all: T[]): string;
@@ -270,13 +269,32 @@ type FileItem = StoredFile & Item;
 
 const ROLES: Record<FileReference["role"], string> = { attachment: "attachment", origin: "origin", image: "display image" };
 
-function usesMenu(f: FileItem): string {
+function showUses(f: FileItem): void {
   const byRecipe = new Map<string, FileReference[]>();
   for (const ref of f.references) byRecipe.set(ref.recipe_id, [...(byRecipe.get(ref.recipe_id) ?? []), ref]);
-  return `<div class="popover-title">Used by</div><div class="menu">${[...byRecipe.values()].map((refs) => `
-    <a class="menu-item" href="${esc(recipeHash(refs[0].recipe_id))}">${icon("menu_book")}<span>
-      <span class="menu-label">${esc(refs[0].recipe)}${refs[0].is_archived ? ` <span class="archived-pill">Archived</span>` : ""}</span>
-      <span class="menu-detail">${esc(capitalize(refs.map((ref) => ROLES[ref.role]).join(", ")))}</span></span></a>`).join("")}</div>`;
+  const dialog = document.createElement("dialog");
+  dialog.className = "uses-dialog";
+  dialog.setAttribute("aria-labelledby", "uses-title");
+  dialog.innerHTML = `
+    <div class="uses-head">
+      <div><h2 id="uses-title">Referencing recipes</h2><p class="muted">${esc(f.name)}</p></div>
+      <button type="button" class="icon-button small" data-close aria-label="Close">${icon("close")}</button>
+    </div>
+    <ul>${[...byRecipe.values()].map((refs) => `
+      <li><a class="tile" href="${esc(recipeHash(refs[0].recipe_id))}"><span>
+        <span class="menu-label">${esc(refs[0].recipe)}${refs[0].is_archived ? ` <span class="archived-pill">Archived</span>` : ""}</span>
+        <span class="menu-detail">${esc(capitalize(refs.map((ref) => ROLES[ref.role]).join(", ")))}</span></span>${icon("chevron_right")}</a></li>`).join("")}</ul>`;
+  const close = () => dialog.close();
+  dialog.addEventListener("close", () => {
+    window.removeEventListener("hashchange", close);
+    dialog.remove();
+  });
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog || (e.target as HTMLElement).closest("[data-close]")) close();
+  });
+  window.addEventListener("hashchange", close); // a recipe was opened
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 const files: CatalogConfig<FileItem, never> = {
@@ -293,7 +311,7 @@ const files: CatalogConfig<FileItem, never> = {
       openViewer(f);
       return true;
     },
-    uses: usesMenu,
+    uses: showUses,
   },
   deleteNote: (chosen) => {
     const waiting = chosen.filter(awaitsExtraction).length;
@@ -326,7 +344,11 @@ function mount<T extends Item, In>(
   ) => target.addEventListener(type, handler as EventListener, { signal: ac.signal });
 
   let q = params.get("q") ?? "";
-  let sort: Sort = params.get("sort") === "count" ? "count" : "alpha";
+  const sorts: SortField[] = [
+    { value: "alpha", label: "Name" },
+    { value: "count", label: cfg.open ? "References" : "Recipe count", descFirst: true },
+  ];
+  const sort = readSort(params, sorts);
   let archived = Boolean(cfg.restore) && params.get("archived") === "1";
   /** Files: show only those nothing uses. */
   let unused = Boolean(cfg.open) && params.get("unused") === "1";
@@ -338,15 +360,12 @@ function mount<T extends Item, In>(
     <div class="search-page catalog-page selectable${cfg.editor ? "" : " no-create"}">
       <aside class="sidebar" aria-label="${esc(capitalize(many))} search and sort">
         <div class="sidebar-filters">
-          <div class="search-row">
-            <form class="searchbar" role="search">
-              <input id="q" type="search" placeholder="Search by name..." aria-label="Search ${esc(many)} by name"
-                     value="${esc(q)}" autocomplete="off">
-              <button type="submit" class="searchbar-button" aria-label="Search">${icon("search")}</button>
-            </form>
-            <button type="button" class="icon-button sort-button" aria-label="Sort options" aria-haspopup="menu">
-              ${icon("sort", "icon-primary")}${icon("arrow_drop_down", "icon-small")}</button>
-          </div>
+          <form class="searchbar" role="search">
+            <input id="q" type="search" placeholder="Search by name..." aria-label="Search ${esc(many)} by name"
+                   value="${esc(q)}" autocomplete="off">
+            <button type="submit" class="searchbar-button" aria-label="Search">${icon("search")}</button>
+          </form>
+          ${sortRow(sorts, sort)}
           <p class="hint catalog-hint"></p>
           <div class="catalog-options">
             ${cfg.restore ? `<label class="check archived-toggle"><input type="checkbox" ${archived ? "checked" : ""}>
@@ -374,14 +393,12 @@ function mount<T extends Item, In>(
   const qInput = $<HTMLInputElement>("#q", root);
   const list = $<HTMLUListElement>(".entity-list", root);
   const status = $<HTMLParagraphElement>(".results-status", root);
-  const sortButton = $<HTMLButtonElement>(".sort-button", root);
   const mergeButton = cfg.merge ? $<HTMLButtonElement>(".merge-button", root) : null;
   const deleteButton = $<HTMLButtonElement>(".delete-button", root);
   const restoreButton = cfg.restore ? $<HTMLButtonElement>(".restore-button", root) : null;
   const createButton = $<HTMLButtonElement>(".create-new", root);
   const note = $<HTMLParagraphElement>(".catalog-note", root);
   const page = $<HTMLElement>(".catalog-page", root);
-  const pop = createPopover(root, ac.signal);
 
   // --- Rendering ------------------------------------------------------------------------
 
@@ -390,7 +407,10 @@ function mount<T extends Item, In>(
     const shown = items.filter((i) => !(unused && i.recipe_count > 0)
       && (!key || `${i.name} ${cfg.searchText?.(i) ?? ""}`.toLowerCase().includes(key)));
     const byName = (a: T, b: T) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-    return shown.sort(sort === "count" ? (a, b) => b.recipe_count - a.recipe_count || byName(a, b) : byName);
+    const sign = sort.desc ? -1 : 1;
+    return shown.sort(sort.field === "count"
+      ? (a, b) => sign * (a.recipe_count - b.recipe_count) || byName(a, b)
+      : (a, b) => sign * byName(a, b));
   }
 
   /** The recipe search for an item: in the archived view, its archived recipes. */
@@ -404,25 +424,25 @@ function mount<T extends Item, In>(
     const text = (noun: [string, string]) => esc(plural(item.recipe_count, noun));
     if (!cfg.open) return `<span class="count-badge">${text(archived ? ["archived recipe", "archived recipes"] : ["recipe", "recipes"])}</span>`;
     return item.recipe_count
-      ? `<button type="button" class="count-badge uses-button" aria-haspopup="true" title="Show the recipes">${text(["reference", "references"])}</button>`
+      ? `<button type="button" class="count-badge uses-button" aria-haspopup="dialog" title="Show the recipes">${text(["reference", "references"])}</button>`
       : `<span class="count-badge unused">Unreferenced</span>`;
   }
 
   function card(item: T): string {
     const sub = cfg.subtitle(item);
-    return `<li class="entity" data-id="${esc(item.id)}">
-      <label class="entity-select"${canEdit() ? ` title="Select"` : ""}>
-        <input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? "checked" : ""} aria-label="Select ${esc(item.name)}" ${editAttrs()}></label>
-      <a class="result entity-card" href="${esc(cfg.open?.url(item) ?? recipesOf(item))}">
-        ${cfg.lead?.(item) ?? ""}
+    const body = `${cfg.lead?.(item) ?? ""}
         <span class="entity-text">
           <span class="result-name">${esc(item.name)}</span>
           ${sub ? `<span class="entity-sub">${esc(sub)}</span>` : ""}
         </span>
-        ${archived ? `<span class="archived-pill">Archived</span>` : ""}
-        ${cfg.open ? "" : count(item)}
-      </a>
-      ${cfg.open ? count(item) : ""}
+        ${archived ? `<span class="archived-pill">Archived</span>` : ""}`;
+    // A file's count is a button of its own, so there only the rest of the card is the link.
+    return `<li class="entity" data-id="${esc(item.id)}">
+      <label class="entity-select"${canEdit() ? ` title="Select"` : ""}>
+        <input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? "checked" : ""} aria-label="Select ${esc(item.name)}" ${editAttrs()}></label>
+      ${cfg.open
+        ? `<div class="result entity-card"><a class="entity-link" href="${esc(cfg.open.url(item))}">${body}</a>${count(item)}</div>`
+        : `<a class="result entity-card" href="${esc(recipesOf(item))}">${body}${count(item)}</a>`}
     </li>`;
   }
 
@@ -499,7 +519,7 @@ function mount<T extends Item, In>(
   function saveUrl() {
     const p = new URLSearchParams();
     if (q) p.set("q", q);
-    if (sort !== "alpha") p.set("sort", sort);
+    writeSort(p, sorts, sort);
     if (archived) p.set("archived", "1");
     if (unused) p.set("unused", "1");
     replaceHash(listHash(kind, p));
@@ -528,27 +548,10 @@ function mount<T extends Item, In>(
     render();
   }, 120));
 
-  const sortItem = (value: Sort, label: string, iconName: IconName) => `
-    <button type="button" class="menu-item sort-option${sort === value ? " active" : ""}" role="menuitemradio"
-            aria-checked="${sort === value}" data-sort="${value}">
-      <span class="menu-label">${label}</span>${icon(iconName)}</button>`;
-
-  on(sortButton, "click", () => {
-    pop.toggle(sortButton, `
-      <div class="popover-title">Sort by</div>
-      <div role="menu">
-        ${sortItem("alpha", "Alphabetic (A–Z)", "sort_by_alpha")}
-        ${sortItem("count", "Reference count", "tag")}
-      </div>`);
-  });
-  on(pop.el, "click", (e) => {
-    const value = (e.target as HTMLElement).closest<HTMLElement>("[data-sort]")?.dataset.sort;
-    if (value !== "alpha" && value !== "count") return;
-    sort = value;
-    pop.close();
+  wireSort(root, sorts, sort, () => {
     saveUrl();
     render();
-  });
+  }, ac.signal);
 
   // --- Editing ---------------------------------------------------------------------------
 
@@ -600,8 +603,8 @@ function mount<T extends Item, In>(
       const item = items.find((i) => i.id === target.closest<HTMLElement>("li.entity")?.dataset.id);
       if (!item) return;
       const uses = target.closest<HTMLElement>(".uses-button");
-      if (uses) pop.toggle(uses, open.uses(item));
-      else if (target.closest(".entity-card") && !(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) && open.show(item)) e.preventDefault();
+      if (uses) open.uses(item);
+      else if (target.closest(".entity-link") && !(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) && open.show(item)) e.preventDefault();
     });
     on($(".unused-toggle input", root), "change", (e) => {
       unused = (e.target as HTMLInputElement).checked;
