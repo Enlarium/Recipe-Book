@@ -1,8 +1,9 @@
 /* Recipe Book: warm, light landscape layout modelled on the mockups in
    interface/ (recipe_search, recipe_detail and the list tabs), and below
    1024px the single-column layout of their _mobile variants (the "Narrow
-   layout" section at the end). The colour tokens are the mockups' light cream
-   scheme, used whatever the system setting: the mockups have no dark variant. */
+   layout" section at the end). The light colour tokens are the mockups' cream
+   scheme; the dark ones are our own, as the mockups have no dark variant. theme.ts
+   and header.ts choose between them with data-theme on <html>. */
 
 @import "@fontsource/gelasio/600.css";
 @import "@fontsource/gelasio/700.css";
@@ -54,6 +55,34 @@
   color-scheme: light;
   font: 14px/21px var(--font-body);
   letter-spacing: 0.1px;
+}
+
+/* Screens only: paper is always printed in the light scheme. */
+@media screen {
+  :root[data-theme="dark"] {
+    --primary: #ffb59b;
+    --on-primary: #55200a;
+    --primary-container: #8c4227;
+    --on-primary-container: #ffdbcf;
+    --secondary: #bacbaa;
+    --secondary-container: #3c4b31;
+    --on-secondary-container: #d6e8c5;
+    --tertiary: #f0be72;
+    --error: #ffb4ab;
+    --error-container: #7d1016;
+    --on-error-container: #ffdad6;
+    --surface: #19130f;
+    --surface-lowest: #261e18; /* cards: raised, so lighter than the page */
+    --surface-low: #1f1813;
+    --surface-container: #332a23;
+    --surface-high: #3d332b;
+    --on-surface: #efe0d5;
+    --on-surface-variant: #d5c2b9;
+    --outline: #9f8c84;
+    --outline-variant: #53433d;
+    --shadow: rgb(0 0 0 / 0.5);
+    color-scheme: dark;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -260,6 +289,7 @@ h1, h2, h3 { margin: 0; }
   line-height: 16px;
   letter-spacing: 0.25px;
 }
+#theme-toggle { width: 30px; height: 30px; font-size: 18px; }
 #header-info { border: 1px solid var(--outline-variant); border-radius: var(--r-md); }
 
 #view { min-height: 0; } /* lets the page's panes scroll inside the viewport */
@@ -1132,6 +1162,14 @@ button.menu-item:disabled:hover { background: none; }
 .viewer-frame { display: block; width: 100%; height: 100%; border: 0; }
 .viewer-text { margin: 0; padding: var(--g-lg) var(--g-xl); font-family: var(--font-mono); font-size: 13px; white-space: pre-wrap; }
 
+/* Spreadsheets and documents are white paper in either theme: they bring their own colours. */
+.sheet, .viewer-doc {
+  --on-surface-variant: #54433d;
+  background: #fff;
+  color: #211a14;
+  color-scheme: light;
+}
+
 /* A spreadsheet: Excel-like grid, sticky row and column headers. */
 .sheet-scroll { padding: 0 0 var(--g-lg); }
 .sheet {
@@ -1141,7 +1179,6 @@ button.menu-item:disabled:hover { background: none; }
   font-family: Calibri, Carlito, var(--font-body);
   font-size: 14px;
   line-height: 20px;
-  background: #fff;
 }
 .sheet th, .sheet td {
   height: 21px;
@@ -1183,7 +1220,6 @@ button.menu-item:disabled:hover { background: none; }
   max-width: 760px;
   margin: var(--g-xl) auto var(--section);
   padding: var(--g-xl) 48px;
-  background: #fff;
   border: 1px solid var(--outline-variant);
   border-radius: var(--r-sm);
   font-family: Calibri, Carlito, var(--font-body);
@@ -1261,7 +1297,7 @@ button.menu-item:disabled:hover { background: none; }
   }
   .topbar-start { grid-area: start; min-width: 0; }
   .topbar-end { grid-area: end; justify-content: flex-end; gap: var(--g-sm); min-width: 0; }
-  #logout, #login { flex-shrink: 0; }
+  #logout, #login, #theme-toggle { flex-shrink: 0; }
   .brand { gap: var(--g-xs); }
   .brand-icon { font-size: 22px; }
   .brand-name { font-size: 20px; line-height: 26px; letter-spacing: 0; white-space: nowrap; }
@@ -1277,6 +1313,10 @@ button.menu-item:disabled:hover { background: none; }
   #header-info > span { overflow: hidden; text-overflow: ellipsis; }
   .pill-long, .label-long { display: none; }
   @media (max-width: 400px) { #header-info .icon { display: none; } }
+  /* A recipe's pill needs the brand name's room; the name stays for screen readers. */
+  @media (max-width: 430px) {
+    body[data-view="recipe"] .brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  }
 
   .popover { max-width: calc(100vw - 24px); }
 

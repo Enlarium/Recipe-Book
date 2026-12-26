@@ -1,6 +1,6 @@
 # Web interface
 
-The interface is a single page (`frontend/`, plain TypeScript bundled by esbuild). It always uses the light cream palette. The visual baseline is the mockups in `interface/`: the desktop screens from 1024 pixels wide, and the `_mobile` variants below that (see [Phones and narrow windows](#phones-and-narrow-windows)). It talks to the server only through the [HTTP API](api.md).
+The interface is a single page (`frontend/`, plain TypeScript bundled by esbuild). The visual baseline is the mockups in `interface/`: the desktop screens from 1024 pixels wide, and the `_mobile` variants below that (see [Phones and narrow windows](#phones-and-narrow-windows)). It talks to the server only through the [HTTP API](api.md).
 
 Locally, open http://localhost:8000 after starting `recipes-server` ([Local setup](local-setup.md)). Log in with the household's shared password. **Exit** in the header logs out.
 
@@ -9,6 +9,12 @@ Locally, open http://localhost:8000 after starting `recipes-server` ([Local setu
 With `auth.public_view = true` in the [configuration](configuration.md#auth), the site opens without asking for the password. Visitors can search, open recipes and files, check off ingredients, choose a configuration and print. This covers everything on the site: archived recipes and every stored original too.
 
 Everything that edits stays in its place, greyed out: Create New, Archive, the "Add …" rows, the file actions, and the tick boxes on the list tabs. Right-click opens the browser's own menu. **Log in** in the header asks for the password, returns to the same page and unlocks editing; **Exit** goes back to only looking. The server refuses changes from anyone not logged in, whatever the page shows.
+
+## Light and dark
+
+The page follows the system's light or dark setting. The moon or sun button in the header switches to the other one; from then on that browser keeps your choice, whatever the system setting. The choice is stored in the browser (`localStorage`), not on the server, so each device has its own.
+
+Spreadsheet and Word previews keep a white page in dark mode, because the files bring their own colours. Printing always uses the light colours.
 
 ## Tabs
 
@@ -101,7 +107,7 @@ Files are added on a recipe's page, so this tab has no Create New, and right-cli
 
 Below 1024 pixels wide (phones, tablets held upright, a narrowed window) the page switches to one column, as in the `interface/*_mobile` mockups. Everything above works the same; only the layout and a few controls change:
 
-- The header keeps the brand, the pill and **Exit** on one row; the tabs scroll sideways underneath, and the pill text is shortened (for example "4★ · 55m · 6 srv").
+- The header keeps the brand, the pill, the light/dark button and **Exit** on one row; the tabs scroll sideways underneath, and the pill text is shortened (for example "4★ · 55m · 6 srv"). On a small phone, a recipe page shows only the brand's icon, to leave room for the pill.
 - **Recipes:** under the search box, **Filters** (with the number of active filters) opens and closes the filter drawer, and each active filter shows as a chip next to it; × on a chip removes that filter. **New** is Create New. Results load as the page scrolls.
 - **A recipe:** name and description, the photo (when the recipe has one), the ingredients, then the instructions, notes and tags. The footer with the source list, the configuration, Print and Archive stays at the bottom of the screen.
 - **List tabs:** search, sort and **New** share a row (Files has no New). **Select** shows the tick boxes (a wide screen shows them on hover); **Done** hides them again and clears the selection. When a ticked item is still in use, the reason is printed under **Delete selected**.
@@ -115,6 +121,7 @@ Build and watch commands are in [Build instructions](build-instructions.md#web-i
 | Path | Contents |
 |:--|:--|
 | `frontend/src/main.ts`, `router.ts` | Start-up and hash routes |
+| `frontend/src/theme.ts`, `header.ts` | The light or dark theme on load, and the top bar with its toggle. The colours are at the top of `styles.css` |
 | `frontend/src/views/` | Login, search, recipe, recipe editing, list tabs (`catalog.ts`) |
 | `frontend/src/views/recipe-print.ts`, `recipe-text.ts` | The printed sheet, and the wording it shares with the recipe page |
 | `frontend/src/files.ts` | File names and sizes, uploading, and the thumbnail made in the browser |

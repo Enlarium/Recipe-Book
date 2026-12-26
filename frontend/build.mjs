@@ -50,6 +50,9 @@ const HEADERS = `/*
 /app-*
   Cache-Control: public, max-age=31536000, immutable
 
+/theme-*
+  Cache-Control: public, max-age=31536000, immutable
+
 /chunks/*
   Cache-Control: public, max-age=31536000, immutable
 
@@ -80,6 +83,7 @@ const finish = {
       };
       const html = readFileSync(template, "utf8")
         .replace('href="app-styles.css"', `href="${entry("app-styles")}"`)
+        .replace('src="theme.js"', `src="${entry("theme")}"`)
         .replace('src="app.js"', `src="${entry("app")}"`);
       mkdirSync(outdir, { recursive: true });
       writeFileSync(join(outdir, "index.html"), html);
@@ -98,7 +102,7 @@ const finish = {
 };
 
 const options = {
-  entryPoints: { app: "src/main.ts", "app-styles": "src/styles.css" },
+  entryPoints: { app: "src/main.ts", theme: "src/theme.ts", "app-styles": "src/styles.css" },
   outdir,
   bundle: true,
   splitting: true, // the file preview code loads only when a file is first opened

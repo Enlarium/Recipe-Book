@@ -26,6 +26,8 @@ import download from "@material-symbols/svg-400/outlined/download.svg";
 import openInNew from "@material-symbols/svg-400/outlined/open_in_new.svg";
 import rotateLeft from "@material-symbols/svg-400/outlined/rotate_left.svg";
 import rotateRight from "@material-symbols/svg-400/outlined/rotate_right.svg";
+import darkMode from "@material-symbols/svg-400/outlined/dark_mode.svg";
+import lightMode from "@material-symbols/svg-400/outlined/light_mode.svg";
 import description from "@material-symbols/svg-400/outlined/description.svg";
 import arrowDown from "@material-symbols/svg-400/outlined/keyboard_arrow_down.svg";
 import arrowUp from "@material-symbols/svg-400/outlined/keyboard_arrow_up.svg";
@@ -42,6 +44,8 @@ import tune from "@material-symbols/svg-400/outlined/tune.svg";
 const ICONS = {
   add, archive, unarchive, block, check, close, description, download, edit, image, link, logout, merge, print, restaurant, schedule, search, skillet, sort, tag, tune, upload,
   link_off: linkOff,
+  dark_mode: darkMode,
+  light_mode: lightMode,
   arrow_drop_down: arrowDropDown,
   calendar_month: calendarMonth,
   sort_by_alpha: sortByAlpha,
