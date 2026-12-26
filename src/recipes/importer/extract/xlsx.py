@@ -27,12 +27,14 @@ from pathlib import Path
 
 import openpyxl
 from openpyxl.utils import get_column_letter
+from rapidfuzz import fuzz
 
 from ..draft import ConfigurationDraft, FileExtraction, OptionDraft, PositionDraft, RecipeDraft
 from ..normalize import (
     canonical_unit,
     clean_text,
     ingredient_key,
+    is_commentary,
     looks_like_unit,
     parse_ingredient_line,
     parse_number_cell,
@@ -40,16 +42,23 @@ from ..normalize import (
     size_word,
     split_inline_substitution,
     split_leading_preparation,
+    split_package,
+    tidy_ingredient_text,
 )
+from .options import alternative, line_position
 
 _HEADER = re.compile(
     r"^(ingredients?|instructions?|directions?|method|preparation|steps?|notes?|procedure)\s*:?$",
     re.I,
 )
 #: "Relish:", "For the sauce", "Dijon Cream Sauce (makes 1 cup):"
-_SECTION = re.compile(r"^(?:for (?:the )?[a-z ]{2,40}|[A-Za-z][A-Za-z ,&'()0-9-]{1,45}:)$", re.I)
+_SECTION = re.compile(r"^(?:(?:for|to make) (?:the )?[^\W\d_][^\W\d_]*(?: [^\W\d_]+){0,6}:?|[^\W\d_][\w ,&'()-]{1,45}:)$", re.I)
 _NUMBERED = re.compile(r"^(?:step\s*)?\d{1,2}\s*[.):]\s*|^step\s*\d{1,2}\s*", re.I)
 _SOURCE = re.compile(r"^(read more at|source|from|adapted from)\b|https?://", re.I)
+#: A title with a remark in the same cell: "Meatloaf Be sure to grease the foil!"
+_MIN_REMARK_WORDS = 3
+#: Text pasted from a web page is often cut into cells of about this many characters.
+_WRAP_WIDTH = 70
 _NOT_NOTE = re.compile(r"calorie|per serving|^servings?|^total|:$", re.I)
 _LABELS = {"total", "totals", "servings", "servings:", "per serving", "calories/serving:",
            "calories", "cal", "per cup"}
@@ -58,7 +67,7 @@ _LABELS = {"total", "totals", "servings", "servings:", "per serving", "calories/
 @dataclass
 class Line:
     row: int
-    kind: str  # title | ingredient | instruction | header | source
+    kind: str  # title | ingredient | instruction | header | source | section | note
     text: str
 
 
@@ -314,24 +323,49 @@ def _servings_and_notes(sheet: SheetLayout) -> None:
                     sheet.consumed.add((item.row, c))
 
 
+def _continues(prev: Line, above: str, text: str) -> bool:
+    """Whether ``text`` is the rest of ``prev``, a step that was cut at a line width.
+    ``above`` is the cell right above: the last piece of ``prev``."""
+    if prev.kind not in ("instruction", "note") or _NUMBERED.match(text) or _SECTION.match(text):
+        return False
+    if not above or re.search(r"[.!?:][\"')”’]*$", above):
+        return False
+    if parse_quantity(text).value is not None:  # likely an ingredient, unless mid-list
+        return above.endswith((",", ";"))
+    return text[0].islower() or len(above) >= _WRAP_WIDTH
+
+
 def _classify_column_a(cells, formulas, blocks, title_row: int | None) -> list[Line]:
     if any(b.col == 1 for b in blocks):
         return []
-    lines = []
+    lines: list[Line] = []
     seen_instruction = False
+    in_notes = False
+    last_row, above = 0, ""
     for (r, c), v in sorted(cells.items()):
         if c != 1 or (r, c) in formulas or r == title_row:
             continue
         t = _text(v)
         if not t:
             continue
+        if r != last_row + 1:
+            above = ""
+        joined = bool(lines) and _continues(lines[-1], above, t)
+        last_row, above = r, t
+        if joined:
+            lines[-1].text += f" {t}"
+            continue
         if _HEADER.match(t):
             lines.append(Line(r, "header", t))
+            in_notes = t.lower().startswith("note") and seen_instruction
             if t.lower().startswith(("instruction", "direction", "method", "prep", "step", "procedure")):
                 seen_instruction = True
             continue
         if _SOURCE.search(t):
             lines.append(Line(r, "source", t))
+            continue
+        if in_notes:
+            lines.append(Line(r, "note", t))
             continue
         if _SECTION.match(t):
             lines.append(Line(r, "section", t.rstrip(":").strip()))
@@ -344,7 +378,7 @@ def _classify_column_a(cells, formulas, blocks, title_row: int | None) -> list[L
             continue
         q = parse_quantity(t.lstrip("(-–• "))
         sentence = t.endswith(".") and len(t) > 40
-        if q.value is not None and len(t) < 110 and not sentence:
+        if q.value is not None and len(re.sub(r"\([^()]*\)", "", t)) < 110 and not sentence:
             lines.append(Line(r, "ingredient", t))
         elif len(t) <= 60 and not t.endswith(".") and not seen_instruction:
             lines.append(Line(r, "ingredient", t))
@@ -381,23 +415,37 @@ def _segments(lines: list[Line], title: str | None) -> list[Segment]:
     return segs
 
 
-def _sheet_title(ws_name: str, cells, multi: bool) -> tuple[str | None, int | None]:
+def _sheet_title(ws_name: str, cells, multi: bool, stem: str = "") -> tuple[str | None, tuple[int, int] | None, str | None]:
+    """The sheet's title, its cell, and a remark that was written after it."""
+    def in_table(r, c):
+        """The unit or the name in "2 | T | oil": no title, though it is in the first row."""
+        return any(
+            _is_number(cells.get((r, n))) and looks_like_unit(_text(cells.get((r, n + 1)))) and n < c <= n + 2
+            for n in (c - 1, c - 2)
+        )
+
     first = sorted((r, c) for (r, c), v in cells.items() if _text(v))
-    title, row = None, None
+    title, cell, remark = None, None, None
     for r, c in first[:3]:
         t = _text(cells[(r, c)])
-        if r <= 2 and t and parse_quantity(t).value is None and len(t) <= 80:
-            title, row = t, r
+        if r <= 2 and t and parse_quantity(t).value is None and len(t) <= 80 and not (
+            looks_like_unit(t) or in_table(r, c)
+        ):
+            title, cell = t, (r, c)
             break
+    if title and stem and title.lower().startswith(stem.lower() + " "):
+        rest = title[len(stem):].strip()
+        if rest[:1].isupper() and rest.endswith(("!", ".")) and len(rest.split()) >= _MIN_REMARK_WORDS:
+            title, remark = title[: len(stem)], rest
     generic = re.fullmatch(r"sheet\s*\d+", ws_name.strip(), re.I)
     if multi and not generic:
         if not title:
-            title = ws_name
+            title = f"{stem} ({ws_name})" if stem and ws_name.lower() not in stem.lower() else ws_name
         elif ws_name.lower() not in title.lower() and title.lower() not in ws_name.lower():
             title = f"{title} ({ws_name})"
         elif len(ws_name) > len(title):
             title = ws_name
-    return title, row
+    return title, cell, remark
 
 
 def analyze_workbook(path: Path) -> WorkbookLayout:
@@ -411,7 +459,9 @@ def analyze_workbook(path: Path) -> WorkbookLayout:
     multi = len(raw) > 1
     for ws, cells, formulas in raw:
         wsf = formulas_wb[ws.title]
-        title, title_row = _sheet_title(ws.title, cells, multi)
+        title, title_cell, remark = _sheet_title(ws.title, cells, multi, path.stem)
+        # A title in another column leaves column A of that row alone.
+        title_row = title_cell[0] if title_cell and title_cell[1] == 1 else None
         blocks = _find_blocks(ws.title, cells, formulas, wsf)
         lines = _classify_column_a(cells, formulas, blocks, title_row)
         segs = _segments(lines, title)
@@ -422,11 +472,16 @@ def analyze_workbook(path: Path) -> WorkbookLayout:
                     target = s
             target.blocks.append(b)
         sheet = SheetLayout(ws.title, title, segs, blocks, cells, formulas)
-        if title_row:
-            sheet.consumed.add((title_row, 1))
+        if remark:
+            segs[0].lines.append(Line(title_cell[0], "note", remark))
+        if title_cell:
+            sheet.consumed.add(title_cell)
         for s in segs:
             for l in s.lines:
                 sheet.consumed.add((l.row, 1))
+        # Continuation lines were joined to the line above.
+        if not any(b.col == 1 for b in blocks):
+            sheet.consumed.update((r, 1) for r, c in cells if c == 1)
         _servings_and_notes(sheet)
         for s in segs:
             s.plan = plan_blocks(s.blocks, s.lines)
@@ -540,15 +595,35 @@ def _stacked_tie(blocks: list[Block], plan: BlockPlan | None = None) -> bool:
 # --- Extraction ---------------------------------------------------------------
 
 
-def _item_positions(b: Block, label: str | None = None) -> tuple[list[PositionDraft], list[str]]:
+def _item_positions(
+    b: Block, label: str | None = None, remarks: list[str] | None = None
+) -> tuple[list[PositionDraft], list[str]]:
+    """The block's ingredients, and what to report about them. Rows that are remarks
+    ("can add nuts") are added to ``remarks`` instead."""
     infos = []
     positions = []
     for item in b.items:
+        if item.quantity is None and not item.unit_text:
+            if item.name.endswith(":"):  # "Added to soup:" heads the rows below it
+                label = item.name.rstrip(": ")
+                continue
+            if is_commentary(item.name) and remarks is not None:
+                remarks.append(item.name)
+                continue
         if item.quantity is not None and item.quantity == 0:
             infos.append(f"{b.ref}: dropped '{item.name}' (quantity 0)")
             continue
-        base, alts, notes = split_inline_substitution(item.name)
         unit = canonical_unit(item.unit_text)
+        # "1 | ea | 28-oz cans diced tomatoes": one can, not one ounce.
+        size, container, text = split_package(tidy_ingredient_text(item.name))
+        if not text:  # "12-oz boxes": of what?
+            size, container, text = None, None, item.name
+            infos.append(f"review: {b.ref}: '{item.name}' doesn't say which ingredient")
+        base, alts, notes = split_inline_substitution(text)
+        if size:
+            notes.insert(0, size)
+        if container and unit in (None, "pc"):
+            unit = container
         # The name cell sometimes repeats an amount: "28 oz can tomatoes",
         # "1 teaspoon dried basil", "Cup basmati rice". Keep the table's
         # quantity and unit; move the repeated amount to the notes.
@@ -560,12 +635,16 @@ def _item_positions(b: Block, label: str | None = None) -> tuple[list[PositionDr
             base = parsed.name
             if parsed.preparation:
                 notes.append(parsed.preparation)
+            notes += [n for n in parsed.notes if n not in notes and n not in (amount or "")]
             if unit is None and parsed.unit:
                 unit = parsed.unit
         # "2 ea | slices bacon": the real unit is the first word of the name.
         first, _, tail = base.partition(" ")
         if tail and unit in (None, "pc") and canonical_unit(first) not in (None, "pc"):
             unit, base = canonical_unit(first), tail
+        elif parsed.name and parsed.notes:  # "butter--I use half", "ketchup to top"
+            base = ", ".join(x for x in (parsed.name, parsed.preparation) if x)
+            notes += [n for n in parsed.notes if n not in notes]
         base, prep = split_leading_preparation(base)
         # "tomatoes, 28 oz" / "rice, uncooked": the part after a comma is not the name.
         if "," in base:
@@ -594,7 +673,7 @@ def _item_positions(b: Block, label: str | None = None) -> tuple[list[PositionDr
                 notes="; ".join(notes) or None,
             )
         ]
-        options += [OptionDraft(ingredient=a) for a in alts]
+        options += map(alternative, alts)
         pos_notes = "; ".join(x for x in (label, item.note) if x) or None
         positions.append(PositionDraft(options=options, notes=pos_notes, raw=item.name))
     return positions, infos
@@ -612,29 +691,25 @@ def _line_configuration(lines: list[Line], sheet: str, unparsed: list[str] | Non
         if line.kind != "ingredient":
             continue
         p = parse_ingredient_line(line.text)
-        if not p.name or len(p.name) > 60:
+        if not p.name or len(p.name) > 60 or is_commentary(line.text):
             # Not an ingredient after all (a note or a wrapped sentence):
             # keep the text with the recipe notes instead.
             unparsed.append(line.text)
             continue
         rows.append(line.row)
-        options = [
-            OptionDraft(
-                ingredient=p.name,
-                quantity=p.quantity,
-                unit=p.unit,
-                preparation=p.preparation,
-                notes=p.note_text,
-            )
-        ]
-        options += [OptionDraft(ingredient=a) for a in p.alternatives]
-        positions.append(PositionDraft(options=options, notes=section, raw=p.raw))
+        positions.append(line_position(p, section))
     origin = f"{sheet}!A{min(rows)}:A{max(rows)}" if rows else None
     return ConfigurationDraft(name="Original", positions=positions, origin=origin)
 
 
 def _strip_number(text: str) -> str:
     return _NUMBERED.sub("", text, count=1).strip()
+
+
+def _unrelated(title: str, stem: str) -> bool:
+    """No word in common, even misspelled or joined ("Gulyasleves", "Gulyas Leves")."""
+    a, b = ingredient_key(title), ingredient_key(stem)
+    return fuzz.token_set_ratio(a, b) < 60 and fuzz.ratio(a.replace(" ", ""), b.replace(" ", "")) < 60
 
 
 def extract_xlsx(path: Path, sha256: str, layout: WorkbookLayout | None = None) -> FileExtraction:
@@ -655,6 +730,8 @@ def extract_xlsx(path: Path, sha256: str, layout: WorkbookLayout | None = None) 
                 )
             elif si > 0:
                 problems.append(f"review: sheet '{sheet.name}' holds more than one recipe; split off '{title}' at row {seg.start}")
+            elif len(layout.sheets) == 1 and _unrelated(title, path.stem):
+                problems.append(f"review: the title '{title}' doesn't match the file name '{path.stem}'")
             configs: list[ConfigurationDraft] = []
             unparsed: list[str] = []
             if len(seg.ingredient_lines) >= 2:
@@ -678,15 +755,15 @@ def extract_xlsx(path: Path, sha256: str, layout: WorkbookLayout | None = None) 
                 main_label = None
                 if comps:
                     main_label = _section_label(seg.lines, b.top)
-                positions, infos = _item_positions(b, main_label)
+                positions, infos = _item_positions(b, main_label, unparsed)
                 origin = b.ref
                 for comp in comps:
-                    more, more_infos = _item_positions(comp, plan.labels.get(id(comp)))
+                    more, more_infos = _item_positions(comp, plan.labels.get(id(comp)), unparsed)
                     positions += more
                     infos += more_infos
                     origin += f" + {comp.ref}"
                     problems.append(f"info: merged component {comp.ref} into {b.ref}")
-                problems.extend(f"info: {x}" for x in infos)
+                problems.extend(x if x.startswith("review: ") else f"info: {x}" for x in infos)
                 desc = " · ".join(x for x in (b.header, b.servings_label) if x) or None
                 cfg = ConfigurationDraft(
                     name=name, description=desc, servings=b.servings, positions=positions, origin=origin
@@ -701,7 +778,7 @@ def extract_xlsx(path: Path, sha256: str, layout: WorkbookLayout | None = None) 
                     f"review: '{title}' has stacked versions in its rightmost column; chose {default.origin} as default"
                 )
             default.is_default = True
-            notes = [l.text for l in seg.lines if l.kind == "source"] + unparsed
+            notes = [_strip_number(l.text) for l in seg.lines if l.kind in ("source", "note")] + unparsed
             if si == 0:
                 for (r, c), v in sorted(sheet.cells.items()):
                     t = _text(v)

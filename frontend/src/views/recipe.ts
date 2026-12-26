@@ -23,25 +23,17 @@ import { createPopover } from "../popover";
 import { recipeHash, replaceHash } from "../router";
 import { clickWord, editHint } from "../touch";
 import { canView, openViewer } from "../viewer";
-import type { Configuration, IngredientLine, IngredientOption, RecipeDetail, Source, StoredFile } from "../types";
+import type { Configuration, IngredientLine, RecipeDetail, Source, StoredFile } from "../types";
 import * as edit from "./recipe-edit";
-
-function optionName(o: IngredientOption): string {
-  return o.preparation ? `${o.ingredient}, ${o.preparation}` : o.ingredient;
-}
+import { printSheet } from "./recipe-print";
+import { configLabel, lineNotes, optionName, servingsText } from "./recipe-text";
 
 function ingredientRow(line: IngredientLine, index: number, checked: boolean): string {
   const name = optionName(line);
-  const notes = [line.notes, line.line_notes].filter(Boolean).join(" · ");
-  const subs = line.substitutions.map((s) => {
-    const amount = [quantity(s.quantity), s.unit].filter(Boolean).join(" ");
-    return `or ${optionName(s)}${amount ? ` (${amount})` : ""}${s.notes ? `: ${s.notes}` : ""}`;
-  });
   return `<li data-edit="line" data-index="${index}"><button type="button" class="ingredient" aria-pressed="${checked}">
     <span class="ing-text">
       <span class="ing-name">${esc(name)}</span>
-      ${notes ? `<span class="ing-note">${esc(notes)}</span>` : ""}
-      ${subs.map((s) => `<span class="ing-note">${esc(s)}</span>`).join("")}
+      ${lineNotes(line).map((s) => `<span class="ing-note">${esc(s)}</span>`).join("")}
     </span>
     <span class="ing-amount">
       <span class="ing-qty">${esc(quantity(line.quantity))}</span>
@@ -55,17 +47,6 @@ function shortMinutes(seconds: number): string {
   const m = Math.round(seconds / 60);
   if (m < 60) return `${m}m`;
   return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m / 60}h`;
-}
-
-function servingsText(c: Configuration | undefined): string | null {
-  return c?.servings != null ? `Serves ${quantity(c.servings)}` : null;
-}
-
-function configLabel(c: Configuration): string {
-  if (c.servings == null) return c.name;
-  const servings = `${quantity(c.servings)} servings`;
-  // Imported configurations are often already named after their servings.
-  return c.name.toLowerCase().includes(servings) ? c.name : `${c.name} · ${servings}`;
 }
 
 function sourceRow(s: Source, chosenImage: string | null): string {
@@ -116,6 +97,9 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
   const checked = new Map<string, Set<number>>();
   const pop = createPopover(root, signal);
   const pill = $("#header-info");
+  /** What goes on paper instead of the page; made when printing starts. */
+  const sheet = document.createElement("article");
+  sheet.className = "print-sheet";
   /** What the Source List button says while files are being uploaded. */
   let uploading: string | null = null;
 
@@ -215,6 +199,9 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
             <button type="button" class="button config-button" aria-haspopup="true" data-edit="config"
                  title="Choose a configuration · ${EDIT_HINT}">
               ${icon("tune", "icon-tertiary")}<span class="config-name"></span>
+            </button>
+            <button type="button" class="button print-button" aria-label="Print" title="Print this recipe with the configuration shown">
+              ${icon("print")}<span class="print-label">Print</span>
             </button>
             <button type="button" class="button archive-button" aria-label="${r.is_archived ? "Restore" : "Archive"}"
                     title="${r.is_archived ? "Bring it back into search" : "Hide it from search; Show archived still finds it"}">
@@ -607,6 +594,13 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
   function wire() {
     const opts = { signal };
 
+    // Fires for the Print button and for the browser's own print command. The sheet is left
+    // in place afterwards: some phones report the end of printing before they draw the pages.
+    window.addEventListener("beforeprint", () => {
+      sheet.innerHTML = printSheet(r, config);
+      document.body.append(sheet);
+    }, opts);
+
     root.addEventListener("contextmenu", (e) => {
       const target = e.target as HTMLElement;
       if (e.shiftKey || target.closest(".editor")) return;
@@ -656,6 +650,8 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
         sourcesMenu();
       } else if (target.closest(".config-button")) {
         configMenu();
+      } else if (target.closest(".print-button")) {
+        window.print();
       } else if (target.closest(".archive-button")) {
         void toggleArchived(target.closest<HTMLButtonElement>(".archive-button")!);
       }
@@ -689,6 +685,7 @@ export function mountRecipe(root: HTMLElement, id: string, params: URLSearchPara
 
   return () => {
     ac.abort();
+    sheet.remove();
     closeEditor(false);
     document.title = "Recipe Book";
     setHeaderInfo(null);

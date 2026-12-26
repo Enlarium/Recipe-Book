@@ -1373,7 +1373,7 @@ button.menu-item:hover { background: var(--surface-container); }
   .recipe-footer { order: 5; position: sticky; bottom: 0; z-index: 5; gap: var(--g-sm); padding: var(--g-md) var(--g-lg); }
   .recipe-footer .button { padding: var(--g-sm) var(--g-md); }
   .config-button { flex: 1 1 0; min-width: 0; max-width: none; }
-  .archive-label { display: none; }
+  .archive-label, .print-label { display: none; }
 
   .login-page { height: auto; min-height: 70vh; padding: var(--g-lg); }
   .login-form { width: min(340px, 100%); }
@@ -1398,4 +1398,44 @@ button.menu-item:hover { background: var(--surface-container); }
     user-select: none;
   }
   :is(input, textarea, select):not([type="checkbox"], [type="radio"]) { font-size: 16px !important; }
+}
+
+/* --- Printed recipe ---------------------------------------------------------------
+   The sheet (views/recipe-print.ts) takes the place of the whole app on paper. The
+   app's fixed-height layout is lifted, or everything past the first page is cut off.
+   Pages without a sheet print as they are. No paper size is set: the printer's is used. */
+
+.print-sheet { display: none; }
+
+@media print {
+  html:has(> body > .print-sheet), body:has(> .print-sheet) {
+    display: block;
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    background: #fff;
+  }
+  body:has(> .print-sheet) > :not(.print-sheet) { display: none !important; }
+
+  .print-sheet { display: block; color: #000; font: 11pt/1.4 var(--font-body); letter-spacing: 0; overflow-wrap: break-word; }
+  .print-sheet :is(p, ul, ol) { margin: 0; padding: 0; }
+  .print-sheet p { orphans: 3; widows: 3; }
+  .print-sheet h1 { font: 700 22pt/1.2 var(--font-headline); }
+  .print-sheet h2 { margin: 0 0 6pt; border-bottom: 0.75pt solid #000; font: 600 14pt/1.4 var(--font-headline); }
+  .print-sheet :is(h1, h2, .print-config) { break-after: avoid; }
+  .print-sheet section { margin-top: 14pt; }
+  .print-sheet .print-facts { margin-top: 4pt; font-weight: 700; }
+  .print-sheet header .print-text { margin-top: 6pt; }
+  .print-sheet .print-config { font-weight: 700; }
+  .print-sheet .print-text { white-space: pre-line; }
+
+  .print-sheet .print-ingredients { columns: 2; column-gap: 24pt; list-style: none; }
+  .print-sheet section > p + .print-ingredients { margin-top: 6pt; }
+  .print-ingredients li { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 8pt; align-items: baseline; padding: 1.5pt 0; break-inside: avoid; }
+  .print-amount { font-weight: 700; text-align: right; }
+  .print-note { display: block; font-size: 9pt; font-style: italic; }
+
+  .print-sheet .print-steps { padding-left: 20pt; }
+  .print-steps li { padding-left: 4pt; margin-bottom: 6pt; break-inside: avoid; }
+  .print-steps li::marker { font-weight: 700; }
 }

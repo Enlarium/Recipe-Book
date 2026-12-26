@@ -9,6 +9,7 @@ recipes backup create --database-only  # rows only: recipes-db-<UTC time>.zip
 recipes backup info r.zip --verify     # contents; checks every checksum
 recipes backup restore r.zip           # into an empty database (no schema yet)
 recipes backup restore r.zip --replace # overwrite a database that has data
+recipes backup apply edited --base r.zip  # list hand-made edits; --write applies them
 recipes backup rotate                  # into backup.dir; keeps the newest backup.keep
 ```
 
@@ -35,6 +36,42 @@ Restore it like any other backup. Files already in `storage.asset_dir` stay, and
 `--replace` deletes every row already in the database. Files already in `storage.asset_dir` are kept.
 
 Thumbnails aren't in the backup: run `recipes thumbnails` after a restore.
+
+## Editing a backup and applying the changes
+
+For bulk fixes that are tedious in the web interface (typos across hundreds of ingredients, merging duplicates), edit the JSON of a database-only backup and write the changes back:
+
+```bash
+recipes backup create --database-only original.zip
+unzip original.zip -d edited                       # then edit edited/data/*.jsonl
+recipes backup apply edited --base original.zip          # lists the changes; writes nothing
+recipes backup apply edited --base original.zip --write  # applies them
+recipes backup apply original.zip --base edited --write  # undoes them
+```
+
+**Keep the unedited zip**: `apply` compares the two to find out what you changed, and writes only that. `restore --replace` would instead throw away everything done in the database since the backup.
+
+| Since the backup, the database… | `apply` |
+|:--|:--|
+| still has the original value | writes your edit |
+| already has your value | skips it, so running `apply` twice is safe |
+| changed something you didn't touch, even in the same row | keeps the database's change |
+| changed or deleted the same thing you changed | reports a conflict and writes nothing at all |
+
+To settle a conflict, put the database's value in your copy (or change it in the web interface), then run it again.
+
+Rules for editing:
+
+- One JSON object per line, with every column present. The order of lines and columns doesn't matter, and `manifest.json` needs no changes. Mistakes are reported with their file and line.
+- To add a row, give it a new UUID as `id` (`uuidgen`).
+- To delete a row, delete its line, and the lines of everything that belongs to it. For a recipe: its configurations, their positions and options, instructions and tags. `apply` stops if a delete would take rows you left in.
+- To merge two ingredients, replace the unwanted one's id with the other's in `configuration_ingredient_option.jsonl` (and in `ingredient_alias.jsonl` and `parent_id`, if it's used there), then delete its line from `ingredient.jsonl`.
+- Files can't be added, removed or replaced this way, because the backup doesn't hold them. Use the web interface.
+- Don't edit `recipe.updated_at`: the database maintains it, and `apply` ignores it.
+
+The database must be at the backup's schema revision. If it was migrated since, take a new backup and edit that.
+
+`--write` runs in one transaction and blocks other changes (not reading) while it runs, about a second. Before committing it reads the database again and checks that nothing but the listed changes happened. The code is in `src/recipes/backup_apply.py`.
 
 ## Rotating backups
 

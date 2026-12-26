@@ -51,6 +51,26 @@ Drafts that pass but need a human look are `review`: files merged by name, two r
 - A table stacked below another with different ingredients (a sauce, a side) is merged into that version.
 - Quantity 0 drops the ingredient from that version.
 - Calorie columns are ignored.
+- A remark in the ingredient table or list without an amount ("can add nuts", "use large stock pot") goes to the recipe's notes. A row ending in a colon ("Added to soup:") heads the rows below it.
+- Steps that were cut at a line width are joined again, and what follows a "Notes" heading becomes notes, not steps.
+- If the first row is already an ingredient, the file name is the title. A title that has nothing in common with the file name is flagged for review.
+
+## Ingredient lines
+
+`normalize.py` reads these the same way in tables, lists and documents:
+
+| Written | Read as |
+|:--|:--|
+| `4 (6-ounce) skinless, boneless chicken thighs, cubed` | 4 × skinless boneless chicken thighs; preparation: cubed; note: 6-ounce |
+| `cherry or grape tomatoes` | cherry tomatoes, or grape tomatoes |
+| `2 T chopped fresh or 2 tsp dried oregano` | 2 tbsp fresh oregano, or 2 tsp dried oregano |
+| `1-1/2 cups`, `1 and 1/2 cups` | 1.5 c |
+| `1 tablespoon plus 1 teaspoon oil` | 4 tsp oil, with the original amount as a note |
+| `1/2 and 1/2`, `half & half` | half-and-half |
+| `28-oz cans diced tomatoes` in a table with `1`, `ea` | 1 can tomatoes; preparation: diced; note: 28-oz |
+| `butter--I use 1/4 cup` | butter; note: I use 1/4 cup |
+
+A name that still looks misread (only adjectives, starting with an amount, stray punctuation) sets the draft to `review`.
 
 ## Collection rules
 

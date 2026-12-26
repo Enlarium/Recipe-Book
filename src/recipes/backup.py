@@ -3,7 +3,11 @@
     recipes backup create [recipes-backup.zip] [--database-only]
     recipes backup info recipes-backup.zip [--verify]
     recipes backup restore recipes-backup.zip [--replace]
+    recipes backup apply EDITED --base ORIGINAL [--write]
     recipes backup rotate
+
+``apply`` writes hand-made edits of a database-only backup back to the database; it
+is described in ``recipes.backup_apply``.
 
 ``rotate`` is the scheduled form (packaging/openrc/recipes-backup.crontab runs it
 every 12 hours). It writes ``recipes-backup-<UTC time>.zip`` into ``backup.dir``, then deletes
@@ -656,6 +660,11 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     p = sub.add_parser("restore", help="load an archive into database.url and storage.asset_dir")
     p.add_argument("path")
     p.add_argument("--replace", action="store_true", help="replace everything already in the database")
+    p = sub.add_parser("apply", help="write edits made to an unpacked backup's JSON back to the database")
+    p.add_argument("path", metavar="EDITED", help="the edited backup: a folder with manifest.json and data/, or a zip")
+    p.add_argument("--base", required=True, metavar="ORIGINAL", help="the same backup before the edits (zip or folder)")
+    p.add_argument("--write", action="store_true", help="write the changes; without this they are only listed")
+    p.add_argument("--all", action="store_true", help="list every change, not just the first 20 per table")
     sub.add_parser("rotate", help="write a backup into backup.dir and keep only the newest backup.keep")
 
 
@@ -678,6 +687,18 @@ def run(args: argparse.Namespace) -> int:
             if r.removed:
                 print(f"removed {len(r.removed)} older backup(s): {', '.join(p.name for p in r.removed)}"
                       f" and {r.swept} file(s) no backup needs any more")
+        elif args.backup_command == "apply":
+            from recipes.backup_apply import apply_backup, report
+
+            plan = apply_backup(make_engine(), Path(args.path), Path(args.base), write=args.write)
+            print("\n".join(report(plan, everything=args.all)))
+            if plan.conflicts:
+                print("nothing was written: change the edited files to the database's value or resolve it "
+                      "in the web interface, then run this again", file=sys.stderr)
+                return 1
+            if plan.changes:
+                print(f"wrote {len(plan.changes)} change(s)" if args.write
+                      else "nothing was written yet: add --write to apply this")
         elif args.backup_command == "info":
             if args.verify:
                 manifest = verify_backup(Path(args.path))

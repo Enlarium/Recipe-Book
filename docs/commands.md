@@ -76,6 +76,7 @@ How backups work: [Backups](guides/backups.md).
 | `backup create [PATH] --database-only` | Write only the database rows, without the stored files (default `recipes-db-<UTC time>.zip`) |
 | `backup info PATH [--verify]` | Show what an archive holds. `--verify` checks every checksum and row count |
 | `backup restore PATH [--replace]` | Load an archive into `database.url` and `storage.asset_dir`. `--replace` deletes the rows already there |
+| `backup apply EDITED --base ORIGINAL [--write] [--all]` | Write [edits made to an unpacked database-only backup](guides/backups.md#editing-a-backup-and-applying-the-changes) back to the database. Without `--write` it only lists them. `--all` lists every change, not just 20 per table |
 | `backup rotate` | Write a backup into `backup.dir`, then keep only the newest `backup.keep` |
 
 ### `recipes thumbnails`

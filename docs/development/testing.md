@@ -19,6 +19,7 @@ The tests drop and recreate a `<database>_test` database (`recipes_test` by defa
 | `test_concurrency.py` | Many requests at once, on one thread and a small connection pool |
 | `test_config.py`, `test_cli.py` | The config file and the `recipes` command. `test_cli.py` also fails if building the argument parser loads a heavy library |
 | `test_backup.py` | Backup, restore and rotation |
+| `test_backup_apply.py` | Applying edits of a backup: merging with live changes, conflicts, constraints, undo |
 | `test_importer_parsing.py`, `test_importer_pipeline.py` | The importer. The Claude tiers are tested with mocks only |
 
 ## Web interface and Worker
@@ -28,4 +29,4 @@ cd frontend && npm test && npm run typecheck
 cd worker && npm test && npm run typecheck
 ```
 
-`frontend/` tests the in-browser file previews; `worker/` tests the Worker's rules.
+`frontend/` tests the in-browser file previews and the content of the printed recipe; `worker/` tests the Worker's rules.

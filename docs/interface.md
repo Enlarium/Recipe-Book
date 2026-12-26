@@ -22,7 +22,7 @@ Results come in a random order: each new search reshuffles, and scrolling down l
 
 ## A recipe
 
-The recipe page shows the ingredients, the instructions, notes and tags. The footer has the source files, a configuration selector (for example "12 cookies" or "24 cookies") and Archive. The pill in the top bar shows the rating, the total time and the servings; hover over it for the separate times.
+The recipe page shows the ingredients, the instructions, notes and tags. The footer has the source files, a configuration selector (for example "12 cookies" or "24 cookies"), Print and Archive. The pill in the top bar shows the rating, the total time and the servings; hover over it for the separate times.
 
 **Click an ingredient** to check it off while cooking, and again to uncheck it. The marks are kept separately for each configuration and are gone when you leave the page.
 
@@ -31,6 +31,12 @@ The recipe's display image, if it has one, fills the space to the right of the i
 **Source List** in the footer lists the recipe's files. Clicking one opens it in an in-page viewer; Ctrl-, ⌘- or middle-click opens it in a new tab. Images can be rotated, and a click zooms them. PDFs open in a frame. Any file can be downloaded. Spreadsheets, Word documents and text files are read by the browser itself (`frontend/src/preview/`), so the server only sends the file.
 
 **Archive** at the bottom right hides the recipe from search, after asking. On an archived recipe the button reads **Restore**, and an Archived pill sits by the name and in the top bar. Restoring also brings back any archived ingredient or tag the recipe uses. Archived recipes can still be opened and edited.
+
+### Printing a recipe
+
+**Print** in the footer, or the browser's own print command (Ctrl+P), prints the open recipe from its stored data, never from its source files, so every recipe comes out in the same layout. To get a PDF, choose "Save as PDF" in the print dialog.
+
+The sheet has the name, servings, times, description, the ingredients of the configuration shown on the page, equipment, steps and notes. Anything empty is left out, and so are the photo, rating, other tags, source files and check marks. It fits both Letter and A4. Changes in an open editor aren't printed until they are saved. The date and address some browsers add at the edges of the paper are switched off in the print dialog ("Headers and footers").
 
 ### Files on a recipe
 
@@ -91,7 +97,7 @@ Below 1024 pixels wide (phones, tablets held upright, a narrowed window) the pag
 
 - The header keeps the brand, the pill and **Exit** on one row; the tabs scroll sideways underneath, and the pill text is shortened (for example "4★ · 55m · 6 srv").
 - **Recipes:** under the search box, **Filters** (with the number of active filters) opens and closes the filter drawer, and each active filter shows as a chip next to it; × on a chip removes that filter. **New** is Create New. Results load as the page scrolls.
-- **A recipe:** name and description, the photo (when the recipe has one), the ingredients, then the instructions, notes and tags. The footer with the source list, the configuration and Archive stays at the bottom of the screen.
+- **A recipe:** name and description, the photo (when the recipe has one), the ingredients, then the instructions, notes and tags. The footer with the source list, the configuration, Print and Archive stays at the bottom of the screen.
 - **List tabs:** search, sort and **New** share a row (Files has no New). **Select** shows the tick boxes (a wide screen shows them on hover); **Done** hides them again and clears the selection. When a ticked item is still in use, the reason is printed under **Delete selected**.
 - **Press and hold** (about half a second) on a touch screen does what right-click does: it opens the editor. The tap that ends the press does nothing else. On a touch screen, sections that can be edited this way can't be selected as text. The "Add …" rows at the end of lists are always shown, since there is no hover.
 - Text fields use 16-pixel text on touch screens so that iOS doesn't zoom in when one is focused.
@@ -104,8 +110,9 @@ Build and watch commands are in [Build instructions](build-instructions.md#web-i
 |:--|:--|
 | `frontend/src/main.ts`, `router.ts` | Start-up and hash routes |
 | `frontend/src/views/` | Login, search, recipe, recipe editing, list tabs (`catalog.ts`) |
+| `frontend/src/views/recipe-print.ts`, `recipe-text.ts` | The printed sheet, and the wording it shares with the recipe page |
 | `frontend/src/files.ts` | File names and sizes, uploading, and the thumbnail made in the browser |
 | `frontend/src/touch.ts` | The narrow-layout breakpoint, press-and-hold editing, touch-aware hints |
 | `frontend/src/preview/` | In-browser readers for xlsx and docx (own zip and XML reader, no dependency) |
 | `frontend/src/api.ts`, `types.ts` | API calls and their types |
-| `frontend/test/` | Preview tests (`npm test`) |
+| `frontend/test/` | Preview and printing tests (`npm test`) |

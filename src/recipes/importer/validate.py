@@ -7,10 +7,25 @@ the assembled draft and adds findings a reviewer should see.
 
 from __future__ import annotations
 
+import re
+
 from .draft import FileExtraction, Issue, RecipeDraft
-from .normalize import CANONICAL_UNITS
+from .normalize import CANONICAL_UNITS, is_commentary, is_fragment, parse_quantity
 
 MAX_NAME_LEN = 60
+
+
+def suspicious_name(name: str) -> str | None:
+    """Why an ingredient name looks misread, or None. These load fine but are wrong."""
+    if is_commentary(name):
+        return "reads like a remark"
+    if is_fragment(name):
+        return "has no noun"
+    if parse_quantity(name).value is not None or re.match(r"(?:and|or|plus|each|per|about)\b", name, re.I):
+        return "starts like an amount"
+    if name.count("(") != name.count(")") or re.search(r"--|\$", name):
+        return "has leftover punctuation"
+    return None
 
 
 def structural(ex: FileExtraction) -> list[Issue]:
@@ -63,6 +78,8 @@ def recipe_issues(r: RecipeDraft) -> list[Issue]:
                     add("error", f"blank ingredient name in '{c.name}' (line {pos.raw!r})")
                 elif len(o.ingredient) > MAX_NAME_LEN:
                     add("error", f"ingredient name looks unparsed: {o.ingredient[:80]!r}")
+                elif why := suspicious_name(o.ingredient):
+                    add("review", f"check the ingredient {o.ingredient!r} in '{c.name}': it {why} (line {pos.raw!r})")
                 if o.quantity is not None and o.quantity < 0:
                     add("error", f"negative quantity for {o.ingredient!r}")
                 if o.unit is not None and o.unit not in CANONICAL_UNITS:

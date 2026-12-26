@@ -14,8 +14,9 @@ from pathlib import Path
 
 import docx
 
-from ..draft import ConfigurationDraft, FileExtraction, OptionDraft, PositionDraft, RecipeDraft
-from ..normalize import clean_text, parse_ingredient_line, parse_quantity
+from ..draft import ConfigurationDraft, FileExtraction, RecipeDraft
+from ..normalize import clean_text, is_commentary, parse_ingredient_line, parse_quantity
+from .options import line_position
 
 _ING_HEADER = re.compile(r"^ingredients?\s*:?$", re.I)
 _INSTR_HEADER = re.compile(
@@ -101,7 +102,8 @@ def read_lines(path: Path) -> DocSummary:
 
 def _ingredient_like(line: DocLine) -> bool:
     t = line.text
-    if len(t) > 110 or (t.endswith(".") and len(t) > 50):
+    # A long remark in parentheses doesn't make it a step.
+    if len(re.sub(r"\([^()]*\)", "", t)) > 110 or (t.endswith(".") and len(t) > 50):
         return False
     q = parse_quantity(t)
     return q.value is not None and bool(q.rest) and not _STEP_PREFIX.match(t)
@@ -183,20 +185,12 @@ def extract_docx(path: Path, sha256: str, summary: DocSummary | None = None) -> 
 
     positions = []
     for section, text in st.ingredients:
-        p = parse_ingredient_line(text)
-        if not p.name:
+        if is_commentary(text):
+            st.notes.append(text)
             continue
-        options = [
-            OptionDraft(
-                ingredient=p.name,
-                quantity=p.quantity,
-                unit=p.unit,
-                preparation=p.preparation,
-                notes=p.note_text,
-            )
-        ]
-        options += [OptionDraft(ingredient=a) for a in p.alternatives]
-        positions.append(PositionDraft(options=options, notes=section, raw=p.raw))
+        p = parse_ingredient_line(text)
+        if p.name:
+            positions.append(line_position(p, section))
 
     problems = []
     if summary.images and len(positions) < 3:

@@ -7,6 +7,7 @@ import unarchive from "@material-symbols/svg-400/outlined/unarchive.svg";
 import arrowDropDown from "@material-symbols/svg-400/outlined/arrow_drop_down.svg";
 import calendarMonth from "@material-symbols/svg-400/outlined/calendar_month.svg";
 import merge from "@material-symbols/svg-400/outlined/merge.svg";
+import print from "@material-symbols/svg-400/outlined/print.svg";
 import restaurant from "@material-symbols/svg-400/outlined/restaurant.svg";
 import skillet from "@material-symbols/svg-400/outlined/skillet.svg";
 import sort from "@material-symbols/svg-400/outlined/sort.svg";
@@ -39,7 +40,7 @@ import search from "@material-symbols/svg-400/outlined/search.svg";
 import tune from "@material-symbols/svg-400/outlined/tune.svg";
 
 const ICONS = {
-  add, archive, unarchive, block, check, close, description, download, edit, image, link, logout, merge, restaurant, schedule, search, skillet, sort, tag, tune, upload,
+  add, archive, unarchive, block, check, close, description, download, edit, image, link, logout, merge, print, restaurant, schedule, search, skillet, sort, tag, tune, upload,
   link_off: linkOff,
   arrow_drop_down: arrowDropDown,
   calendar_month: calendarMonth,
